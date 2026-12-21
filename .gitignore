@@ -1,0 +1,41 @@
+# Claude Code: share .claude/agents (model routing); keep personal and transient state local
+.claude/settings.local.json
+.claude/worktrees/
+
+# Plaintext secrets never enter this public repo. Deployments read them from
+# their own secret store (wrangler secret, or the host's environment).
+.env
+.env.*
+*.env
+.envrc
+.dev.vars
+.dev.vars.*
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+id_ecdsa*
+# APNs auth keys (AuthKey_<id>.p8) and FCM/GCP service-account key files.
+# Console downloads named <project>-<hex>.json can't be globbed safely: keep
+# keys outside the repo; gitleaks catches the embedded private key.
+*.p8
+*-firebase-adminsdk-*.json
+*service-account*.json
+credentials.json
+*-credentials.json
+
+# Local dev state: Wrangler (Durable Object/KV storage, temp builds) and the
+# generic binary's SQLite state (device tokens, routing records)
+.wrangler/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+
+# OS / editor
+.DS_Store
