@@ -7,15 +7,15 @@
 const MAXIMUM_ADDRESS_LENGTH = 45;
 
 /**
- * The key for `address`: an IPv4 address as its dotted quad, and an IPv6 address as its /64, the
+ * The key for `address`, given as text: an IPv4 address as its dotted quad, and an IPv6 address as its /64, the
  * least a network is given, so a client cannot leave its allowance by moving within its own
  * network. An IPv4-mapped IPv6 address is keyed as its IPv4 address. Anything else, a list of
- * addresses or a zone included, has no key: the edge then skips the address limits, rather than
+ * addresses, a zone or a value that is not text included, has no key: the edge then skips the address limits, rather than
  * share one allowance among every caller whose address it cannot read, which one such caller could
  * spend for all of them.
  */
-export function clientAddressKey(address: string | undefined): string | undefined {
-  if (address === undefined || address.length > MAXIMUM_ADDRESS_LENGTH) return undefined;
+export function clientAddressKey(address: unknown): string | undefined {
+  if (typeof address !== 'string' || address.length > MAXIMUM_ADDRESS_LENGTH) return undefined;
   if (!address.includes(':')) return ipv4(address)?.join('.');
   const groups = ipv6(address);
   if (groups === undefined) return undefined;

@@ -1255,6 +1255,81 @@ describe("the edge's rate limits", () => {
     },
   );
 
+  it.each([
+    [
+      'throws',
+      () => {
+        throw new TypeError(`MARKER-7f3a ${ADDRESS}`);
+      },
+    ],
+    ['gives a number', () => 3221225985 as unknown as string],
+    ['gives an object', () => ({ toString: () => ADDRESS }) as unknown as string],
+  ])(
+    'skips the address limits, counting a failed check, when the target %s',
+    async (_, clientAddress) => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const address = spending(0);
+      const records: unknown[] = [];
+      const app = createApp(
+        config,
+        {
+          increment: () => undefined,
+          observe: () => undefined,
+          request: ({ seconds: _, ...answered }) => records.push(answered),
+        },
+        {
+          limits: { ...noLimits, address: address.limiter, addressSignIn: address.limiter },
+          clientAddress,
+        },
+      );
+      await expectProblem(await app.request(responder(FLEET)), 503, 'fleet_link_down');
+      await expectProblem(
+        await app.request(sessions(FLEET), {
+          method: 'POST',
+          body: helloBody,
+          headers: { 'content-type': SIGNED_OBJECT },
+        }),
+        503,
+        'fleet_link_down',
+      );
+      expect(address.keys).toStrictEqual([]);
+      expect(records).toStrictEqual([
+        {
+          operation: 'responder',
+          status: '503',
+          reason: 'fleet_link_down',
+          bodyBytes: 0,
+          limitErrors: 1,
+        },
+        {
+          operation: 'hello',
+          status: '503',
+          reason: 'fleet_link_down',
+          bodyBytes: helloBody.length,
+          limitErrors: 1,
+        },
+      ]);
+      expect(log.mock.calls).toStrictEqual([]);
+    },
+  );
+
+  it('counts no failed check when the target gives no address', async () => {
+    const records: unknown[] = [];
+    const app = createApp(
+      config,
+      {
+        increment: () => undefined,
+        observe: () => undefined,
+        request: ({ seconds: _, ...answered }) => records.push(answered),
+      },
+      { limits: { ...noLimits, address: spending(0).limiter }, clientAddress: () => undefined },
+    );
+    await expectProblem(await app.request(responder(FLEET)), 503, 'fleet_link_down');
+    expect(records).toStrictEqual([
+      { operation: 'responder', status: '503', reason: 'fleet_link_down', bodyBytes: 0 },
+    ]);
+  });
+
   describe('for a hello', () => {
     it("refuses an address past its sign-in allowance, and leaves the fleet's alone", async () => {
       const fleet = spending(100);

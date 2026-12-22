@@ -206,7 +206,7 @@ export interface EdgeOptions {
   readonly limits?: RateLimits;
   /**
    * The client's address as the target knows it; the address limits are skipped for a request it
-   * gives none for, or one that is not an address.
+   * gives none for, or one that is not an address, and when it throws.
    */
   readonly clientAddress?: (c: Context) => string | undefined;
 }
@@ -244,7 +244,7 @@ export function createApp(
   app.use(async (c, next) => {
     c.set('limits', guarded);
     if (c.req.path !== '/health' && c.req.path !== '/openapi.json') {
-      const key = clientAddressKey(clientAddress(c));
+      const key = clientAddressKey(clientAddressOf(c, clientAddress));
       c.set('addressKey', key);
       if (!(await admits(c, 'address', key))) return refuse(c, 'rate_limited');
     }
@@ -333,6 +333,28 @@ function record(sink: MetricsSink, c: EdgeContext, seconds: number): void {
   });
 }
 
+/** Counts a rate limit check that failed and let the request through. */
+function countLimitError(c: EdgeContext): void {
+  c.set('limitErrors', (c.get('limitErrors') ?? 0) + 1);
+}
+
+/**
+ * The client's address as the target gives it, or undefined. A target that throws, or gives
+ * something other than text, fails the check, which is counted: the address limits are then
+ * skipped, never the request failed.
+ */
+function clientAddressOf(c: EdgeContext, clientAddress: (c: Context) => unknown): unknown {
+  let address: unknown;
+  try {
+    address = clientAddress(c);
+  } catch {
+    address = null;
+  }
+  if (address === undefined || typeof address === 'string') return address;
+  countLimitError(c);
+  return undefined;
+}
+
 /**
  * Whether `limit` lets the request on: true when it has no key to limit by, and when its limiter
  * failed, which is counted.
@@ -344,7 +366,7 @@ async function admits(
 ): Promise<boolean> {
   if (key === undefined) return true;
   const outcome = await c.get('limits')[limit](key);
-  if (outcome === 'failed') c.set('limitErrors', (c.get('limitErrors') ?? 0) + 1);
+  if (outcome === 'failed') countLimitError(c);
   return outcome !== 'refused';
 }
 

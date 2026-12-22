@@ -84,6 +84,17 @@ describe('clientAddressKey', () => {
     expect(clientAddressKey(address)).toBeUndefined();
   });
 
+  it.each([
+    ['null', null],
+    ['a number', 3221225985],
+    ['an array', ['192.0.2.1']],
+    ['a String object', new String('192.0.2.1')],
+    ['an object with a length', { length: 7, toString: () => '192.0.2.1' }],
+    ['a symbol', Symbol('192.0.2.1')],
+  ])('has no key, without throwing, for %s', (_, address) => {
+    expect(clientAddressKey(address)).toBeUndefined();
+  });
+
   it('has no key for an address longer than any address is, without reading it all', () => {
     expect(clientAddressKey('1'.repeat(46))).toBeUndefined();
     expect(clientAddressKey(`${'1:'.repeat(1 << 20)}1`)).toBeUndefined();
