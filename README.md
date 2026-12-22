@@ -25,11 +25,14 @@ npm run typecheck
 npm run lint
 npm run format:check
 npm test
+npm run spec:check   # spec/engine matches the pinned engine commit
 npm run types:check --workspace @cerebryte-neuron/target-cloudflare    # Worker types match wrangler.jsonc
 npm run bundle:check --workspace @cerebryte-neuron/target-cloudflare   # the Worker bundles from source
 ```
 
 CI runs all of these. After changing `targets/cloudflare/wrangler.jsonc` or bumping wrangler, regenerate the Worker types with `npm run types --workspace @cerebryte-neuron/target-cloudflare` and commit `worker-configuration.d.ts`.
+
+The engine's protocol test vectors are vendored in `spec/engine/`, pinned to an engine commit; move the pin with `node scripts/sync-engine-spec.mjs <commit>`.
 
 The Worker bundles and tests `packages/core` from its TypeScript source, so neither needs a build first; `npm run typecheck` builds `dist/` for consumers that need compiled output.
 

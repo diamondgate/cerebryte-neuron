@@ -1,0 +1,10 @@
+{
+  "repository": "diamondgate/cerebryte",
+  "commit": "69fc033069dff4a870667037dc8b62e38f8c693e",
+  "files": {
+    "rfc10073-mldsa65-ecdsa-p256-sha512.json": {
+      "source": "Tests/CerebryteProtocolTests/Resources/rfc10073-mldsa65-ecdsa-p256-sha512.json",
+      "sha256": "79c96a19790f476526fc74716fa829e4dcb8fd92cc6d5e3944df2c2343a2d712"
+    }
+  }
+}
