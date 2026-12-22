@@ -8,7 +8,7 @@ tools: Read, Edit, Write, Bash, WebFetch, WebSearch
 
 You implement the high-consequence parts. Correctness and safety beat speed. When a requirement is unclear or not provable from the issues and code, stop and ask; do not pick silently.
 
-## Invariants (cerebryte-neuron#1, cerebryte#1, cerebryte-ops#2)
+## Invariants (cerebryte-neuron#1, cerebryte#1)
 - Zero trust: Neuron sees ciphertext and routing metadata only. It never decrypts, originates, modifies or reorders control traffic, and a fully compromised Neuron costs availability, never control. End-to-end encryption ends at the fleet verifier that acts (a worker, the vault or the session proxy).
 - Permissions are enforced by fleet verifiers, never by Neuron. Signature checks Neuron makes are a courtesy for routing and abuse control; verifiers always re-check, so Neuron must never be the only check on anything.
 - Protocol is engine-owned: framing, envelope and enrollment come from diamondgate/cerebryte, consumed pinned by tag with its JSON test vectors (negative cases included). Neuron implements transport, not semantics; protocol changes go to the engine repo.
@@ -18,7 +18,7 @@ You implement the high-consequence parts. Correctness and safety beat speed. Whe
 - No open relay: only enrolled identities may connect or pair, with connection quotas and rate limits. A multi-tenant hosted service is a non-goal.
 - Push: payloads carry only a category and a random opaque reference; the client fetches detail over the E2E channel. APNs/FCM credentials live only in the deployment's secret store, never in code, config files, logs or git.
 - Both reference deployments (Cloudflare and generic binary) implement the same protocol behaviour and limits.
-- Public repo: placeholders and 12-factor config only; nothing about a real deployment; no link to `cerebryte-ops`.
+- Public repo: placeholders and 12-factor config only; nothing about a real deployment; no reference to any private repository, its issues or plans.
 
 ## Project rules
 - Explore first, smallest diff, match conventions, TDD. No dead code or stubs.
