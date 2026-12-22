@@ -8,6 +8,7 @@ import {
   alice,
   bytes,
   compositeKey,
+  concat,
   FLEET,
   headerFields,
   hex,
@@ -552,15 +553,34 @@ describe('SignedObjectVerifier setup', () => {
     for (const init of cases) expect(() => new SignerDirectory(init)).toThrow();
   });
 
-  it('lets a directory key that does not import fail as an error, not a rejection', async () => {
+  it('refuses a directory key not shaped as a composite public key, at construction', async () => {
     const k = await keys;
-    const { verify } = await setup({
-      directory: {
-        signers: [['alice', { identityPublicKey: k.alice.publicKey.subarray(1), active: true }]],
-      },
+    const key = k.alice.publicKey;
+    const withKey = (identityPublicKey: unknown) => () =>
+      new SignerDirectory({
+        rosterVersion: 1n,
+        signers: [['alice', { identityPublicKey: identityPublicKey as Uint8Array, active: true }]],
+      });
+    const compressed = new Uint8Array(key);
+    compressed[1952] = 0x02;
+    for (const bad of [key.subarray(1), concat(key, [0]), new Uint8Array(0), compressed]) {
+      expect(withKey(bad)).toThrow(RangeError);
+    }
+    expect(withKey(new Uint8Array(key).buffer)).toThrow(TypeError);
+    expect(withKey(key)).not.toThrow();
+  });
+
+  it('refuses, by throwing and recording nothing, a well-shaped key that does not import', async () => {
+    const k = await keys;
+    const offCurve = new Uint8Array(k.alice.publicKey);
+    offCurve[offCurve.length - 1] = (offCurve[offCurve.length - 1] ?? 0) ^ 0x01;
+    const { verify, store } = await setup({
+      directory: { signers: [['alice', { identityPublicKey: offCurve, active: true }]] },
     });
     const error = await verify(await sign()).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(CompositeSignatureError);
+    expect((error as CompositeSignatureError).reason).toBe('malformed_public_key');
+    expect(store.entries.size).toBe(0);
   });
 });
 

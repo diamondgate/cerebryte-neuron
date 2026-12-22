@@ -5,7 +5,11 @@
 // Not yet implemented here: roster verification (its body, chain and trust-mode rules, and the
 // console's presence signature), roster checkpoints, prekeys, the enrollment and session object
 // rules, and the engine's checkRepeat and confirm.
-import { CompositeSignatureError, verifyCompositeSignature } from '../crypto/composite.js';
+import {
+  CompositeSignatureError,
+  hasCompositePublicKeyShape,
+  verifyCompositeSignature,
+} from '../crypto/composite.js';
 import {
   type SignatureLabel,
   type SignatureSlot,
@@ -105,7 +109,8 @@ export interface SignerDirectoryInit {
 /**
  * The keys a verifier checks signatures with, normally from its current roster. Copied on
  * construction and immutable after it. Holds no public key twice (including an identity's presence
- * key equal to its identity key), so each signature label selects exactly one key.
+ * key equal to its identity key), so each signature label selects exactly one key. Every key must be
+ * shaped as a composite public key; one that has the shape but does not import fails at verification.
  */
 export class SignerDirectory {
   readonly rosterVersion: bigint;
@@ -123,7 +128,10 @@ export class SignerDirectory {
     this.acceptedUnderDevelopmentKey = init.acceptedUnderDevelopmentKey === true;
     const keys = new Set<string>();
     const distinct = (key: Uint8Array) => {
-      const bytes = new Uint8Array(key);
+      const bytes = copyBytes(key, 'signer directory: public key');
+      if (!hasCompositePublicKeyShape(bytes)) {
+        throw new RangeError('signer directory: a public key is not shaped as a composite key');
+      }
       const hex = toHex(bytes);
       if (keys.has(hex)) throw new Error('signer directory: a public key appears twice');
       keys.add(hex);
@@ -197,9 +205,12 @@ interface CheckState {
 /**
  * Verifies in the engine's order and stops at the first failure, rejecting with a
  * SignedObjectRejection. Only an object that passes everything is recorded against replay, so one
- * refused as roster_stale is accepted once the verifier has the newer roster. Any other error (a
- * directory key that does not import, a runtime without ML-DSA) is a fault in the verifier's setup;
- * it too refuses the object.
+ * refused as roster_stale is accepted once the verifier has the newer roster.
+ *
+ * Any thrown error that is not a SignedObjectRejection still means the object is refused, and nothing
+ * is recorded for it. Such errors are faults of the caller or the setup, not of the object: an input
+ * of the wrong type or range (TypeError, RangeError), a directory key that does not import, or a
+ * runtime without ML-DSA (CompositeSignatureError).
  */
 export class SignedObjectVerifier {
   readonly #fleetId: Uint8Array;
