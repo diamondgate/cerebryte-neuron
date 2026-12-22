@@ -1,6 +1,7 @@
 // The Analytics Engine sink, inside workerd: one data point per answered request, what it holds,
 // and that nothing a request sent is ever written.
 import {
+  allowAll,
   type AnsweredRequest,
   createApp,
   discardMetrics,
@@ -9,6 +10,7 @@ import {
   edgeRequestSeconds,
   neuronCatalogue,
   parseConfig,
+  type RateLimiter,
 } from '@cerebryte-neuron/core';
 import { env } from 'cloudflare:workers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -33,7 +35,7 @@ function dataset() {
 const timeless = (points: AnalyticsEngineDataPoint[]) =>
   points.map(({ doubles = [], ...point }) => ({
     ...point,
-    doubles: [doubles[0], 'seconds', doubles[2]],
+    doubles: [doubles[0], 'seconds', doubles[2], doubles[3]],
   }));
 
 const answered = (fields: Partial<AnsweredRequest> = {}): AnsweredRequest => ({
@@ -66,23 +68,35 @@ describe('analyticsEngineSink', () => {
     expect(typeof env.NEURON_METRICS.writeDataPoint).toBe('function');
   });
 
-  it('writes a request as its operation, status, reason and error, and its count, seconds and bytes', () => {
+  it('writes a request as its operation, status, reason and error, and its count, seconds, bytes and limit errors', () => {
     const { points, writeDataPoint } = dataset();
     const sink = analyticsEngineSink({ writeDataPoint });
     sink.request?.(answered());
     sink.request?.({ operation: 'health', status: '200', seconds: 0, bodyBytes: 0 });
     sink.request?.(answered({ status: '500', reason: 'internal_error', error: 'DOMException' }));
+    sink.request?.(answered({ status: '429', reason: 'rate_limited', bodyBytes: 0 }));
+    sink.request?.(answered({ limitErrors: 3 }));
     expect(points).toStrictEqual([
       {
         indexes: ['hello'],
         blobs: ['hello', '503', 'fleet_link_down', ''],
-        doubles: [1, 0.25, 4096],
+        doubles: [1, 0.25, 4096, 0],
       },
-      { indexes: ['health'], blobs: ['health', '200', '', ''], doubles: [1, 0, 0] },
+      { indexes: ['health'], blobs: ['health', '200', '', ''], doubles: [1, 0, 0, 0] },
       {
         indexes: ['hello'],
         blobs: ['hello', '500', 'internal_error', 'DOMException'],
-        doubles: [1, 0.25, 4096],
+        doubles: [1, 0.25, 4096, 0],
+      },
+      {
+        indexes: ['hello'],
+        blobs: ['hello', '429', 'rate_limited', ''],
+        doubles: [1, 0.25, 0, 0],
+      },
+      {
+        indexes: ['hello'],
+        blobs: ['hello', '503', 'fleet_link_down', ''],
+        doubles: [1, 0.25, 4096, 3],
       },
     ]);
   });
@@ -107,6 +121,9 @@ describe('analyticsEngineSink', () => {
     ['negative seconds', { seconds: -1 }],
     ['negative bytes', { bodyBytes: -1 }],
     ['a fraction of a byte', { bodyBytes: 0.5 }],
+    ['negative limit errors', { limitErrors: -1 }],
+    ['a fraction of a limit error', { limitErrors: 0.5 }],
+    ['limit errors that are not a number', { limitErrors: NaN }],
   ])('writes nothing for a request with %s', (_, fields) => {
     const { points, writeDataPoint } = dataset();
     analyticsEngineSink({ writeDataPoint }).request?.(answered(fields));
@@ -124,7 +141,7 @@ describe('analyticsEngineSink', () => {
     const longest = (name: string) => Math.max(...values(name).map((v) => v.length));
     const operations = values('operation');
     expect(Math.max(...operations.map((o) => new TextEncoder().encode(o).length))).toBeLessThan(96);
-    // Four blobs and three doubles of twenty each; every label value is ASCII.
+    // Four blobs and four doubles of twenty each; every label value is ASCII.
     expect(
       longest('operation') + longest('status') + longest('reason') + longest('error'),
     ).toBeLessThan(16 * 1024);
@@ -178,7 +195,7 @@ describe('analyticsEngineSink', () => {
       expect(point).toStrictEqual({
         indexes: [blobs[0]],
         blobs,
-        doubles: [1, 'seconds', bodyBytes],
+        doubles: [1, 'seconds', bodyBytes, 0],
       });
       expect(points[0]?.doubles?.[1]).toBeGreaterThanOrEqual(0);
     });
@@ -209,7 +226,7 @@ describe('analyticsEngineSink', () => {
         {
           indexes: ['frame'],
           blobs: ['frame', '500', 'internal_error', error],
-          doubles: [1, 'seconds', 0],
+          doubles: [1, 'seconds', 0, 0],
         },
       ]);
       expect(JSON.stringify(points)).not.toContain('MARKER');
@@ -227,6 +244,57 @@ describe('analyticsEngineSink', () => {
       }
       const unlisted = posting(`/v1/fleets/${UNLISTED}/sessions`, SIGNED_OBJECT, 'MARKER-7f3a');
       expect(timeless(await written(unlisted))).toStrictEqual(expected);
+    });
+
+    it("writes a request its limits refused, or let through failing, and never the client's address", async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const { points, writeDataPoint } = dataset();
+      const limited = (address: RateLimiter, fleetSignIn: RateLimiter) =>
+        createApp(config, analyticsEngineSink({ writeDataPoint }), {
+          limits: { address, addressSignIn: allowAll, fleetSignIn },
+          clientAddress: (c) => c.req.header('cf-connecting-ip'),
+        });
+      const refusing: RateLimiter = { take: async () => false };
+      const failing: RateLimiter = {
+        take: (key) => Promise.reject(new TypeError(`MARKER-7f3a ${key}`)),
+      };
+      const from = (path: string, init: RequestInit = {}) =>
+        new Request(`https://neuron.test${path}`, {
+          ...init,
+          headers: {
+            ...(init.headers as Record<string, string>),
+            'cf-connecting-ip': '203.0.113.77',
+          },
+        });
+      const helloFrom = () =>
+        from(`/v1/fleets/${FLEET}/sessions`, {
+          method: 'POST',
+          body: hello,
+          headers: { 'content-type': SIGNED_OBJECT },
+        });
+      await limited(refusing, allowAll).request(from(`/v1/fleets/${FLEET}/sessions/responder`));
+      await limited(allowAll, refusing).request(helloFrom());
+      await limited(failing, failing).request(helloFrom());
+      expect(timeless(points)).toStrictEqual([
+        {
+          indexes: ['not_found'],
+          blobs: ['not_found', '429', 'rate_limited', ''],
+          doubles: [1, 'seconds', 0, 0],
+        },
+        {
+          indexes: ['hello'],
+          blobs: ['hello', '429', 'rate_limited', ''],
+          doubles: [1, 'seconds', 0, 0],
+        },
+        {
+          indexes: ['hello'],
+          blobs: ['hello', '503', 'fleet_link_down', ''],
+          doubles: [1, 'seconds', hello.length, 2],
+        },
+      ]);
+      for (const text of [JSON.stringify(points), JSON.stringify(log.mock.calls)]) {
+        expect(text).not.toMatch(/203\.0\.113|MARKER/);
+      }
     });
 
     it('writes nothing a request sent', async () => {
