@@ -12,7 +12,7 @@
     "@cerebryte-neuron/core": "*"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "^0.23.0",
+    "@cloudflare/vitest-plugin": "^1.13.2",
     "wrangler": "^4.176.2"
   }
 }

@@ -2,6 +2,7 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "outDir": "dist/test-types",
+    "tsBuildInfoFile": "dist/test-types/tsconfig.test.tsbuildinfo",
     "emitDeclarationOnly": true
   },
   "include": ["src/**/*.test.ts"],
