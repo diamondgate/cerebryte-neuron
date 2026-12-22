@@ -53,6 +53,10 @@
       "simple": { "limit": 120, "period": 60 },
     },
   ],
+  // Every value here is public. The one secret, NEURON_OPERATOR_TOKEN, guards the read-only
+  // operator status at /v1/operator/status; it is set with `wrangler secret put` and never here.
+  // Without it, the status answers no one. It is not in a `secrets` list: one listed there must
+  // be set to deploy, and the status is optional.
   "vars": {
     // The fleets this Neuron serves, as JSON: {"fleets":[{"id":"<fleet UUID, lowercase>"}]}. Empty
     // here; each deployment lists its own. Every value is public.
