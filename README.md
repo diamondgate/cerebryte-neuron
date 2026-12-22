@@ -25,7 +25,15 @@ npm run typecheck
 npm run lint
 npm run format:check
 npm test
+npm run types:check --workspace @cerebryte-neuron/target-cloudflare    # Worker types match wrangler.jsonc
+npm run bundle:check --workspace @cerebryte-neuron/target-cloudflare   # the Worker bundles from source
 ```
+
+CI runs all of these. After changing `targets/cloudflare/wrangler.jsonc` or bumping wrangler, regenerate the Worker types with `npm run types --workspace @cerebryte-neuron/target-cloudflare` and commit `worker-configuration.d.ts`.
+
+The Worker bundles and tests `packages/core` from its TypeScript source, so neither needs a build first; `npm run typecheck` builds `dist/` for consumers that need compiled output.
+
+Install scripts run only for packages approved in `allowScripts` in `package.json` (`strict-allow-scripts` in `.npmrc`). A new dependency with an install script fails `npm ci` until it is reviewed and approved with `npm approve-scripts <package>`.
 
 ### Issues
 
