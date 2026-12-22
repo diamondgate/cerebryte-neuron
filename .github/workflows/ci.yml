@@ -65,6 +65,14 @@ jobs:
         if: steps.scope.outputs.code == 'true'
         run: npm run types:check --workspace @cerebryte-neuron/target-cloudflare
 
+      - name: Engine spec pin intact
+        if: steps.scope.outputs.code == 'true'
+        run: npm run spec:check
+
+      - name: Engine spec matches the engine repo
+        if: steps.scope.outputs.code == 'true'
+        run: node scripts/sync-engine-spec.mjs --verify
+
       - name: Typecheck
         if: steps.scope.outputs.code == 'true'
         run: npm run typecheck

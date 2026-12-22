@@ -4,6 +4,8 @@
   "main": "src/worker.ts",
   // Newest date the workerd bundled with wrangler and @cloudflare/vitest-plugin supports (1.20261217).
   "compatibility_date": "2026-12-17",
+  // ML-DSA in WebCrypto, for RFC 10073 composite signatures.
+  "compatibility_flags": ["webcrypto_modern_algorithms"],
   "workers_dev": false,
   "preview_urls": false,
   "observability": { "enabled": true },
