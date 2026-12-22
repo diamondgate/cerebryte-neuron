@@ -1,0 +1,16 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # The Vitest plugin bundles its own miniflare; move it with wrangler.
+      cloudflare:
+        patterns:
+          - wrangler
+          - '@cloudflare/*'
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
