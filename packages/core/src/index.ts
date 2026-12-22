@@ -4,6 +4,7 @@ export type { FleetConfig, NeuronConfig } from './config.js';
 export { CompositeSignatureError, verifyCompositeSignature } from './crypto/composite.js';
 export {
   edgeBodyBytesTotal,
+  edgeInternalErrorsTotal,
   edgeRejectsTotal,
   edgeRequestSeconds,
   edgeRequestsTotal,

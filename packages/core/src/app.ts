@@ -10,19 +10,23 @@
 // trusted, echoed or logged: Neuron routes ciphertext, and the fleet's verifiers check it all again.
 //
 // Every answer is counted once it is given, through the deployment's metrics sink: by operation,
-// status and reason, with the time taken and the body bytes read. Counting never changes an
-// answer, and a sink that fails loses only its sample.
+// status and reason, with the time taken and the body bytes read, and a failure of the edge itself
+// by its error's class. Counting never changes an answer, and a sink that fails loses only its
+// sample.
 import { createRoute, OpenAPIHono, type RouteConfig, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import { errorName } from './error-name.js';
 import { FLEET_ID_PATTERN, type FleetConfig, type NeuronConfig, parseConfig } from './config.js';
 import {
   edgeBodyBytesTotal,
+  edgeInternalErrorsTotal,
   type EdgeOperation,
   edgeRejectsTotal,
   edgeRequestSeconds,
   edgeRequestsTotal,
   edgeStatuses,
+  errorClass,
+  type ErrorClass,
 } from './metrics/catalogue.js';
 import { discardMetrics, guardedSink, type MetricsSink } from './metrics/sink.js';
 import { type EdgeReason, problem, problemResponses } from './problem.js';
@@ -156,6 +160,8 @@ type Edge = {
     reason: EdgeReason;
     /** The body bytes read, once reading began. */
     bodyBytes: number;
+    /** What failed, once the edge itself has. */
+    error: ErrorClass;
   };
 };
 type EdgeContext = Context<Edge>;
@@ -183,8 +189,10 @@ export function createApp(config: NeuronConfig, metrics: MetricsSink = discardMe
   const app = new OpenAPIHono<Edge>({ getPath: (request) => new URL(request.url).pathname });
   app.notFound((c) => refuse(c, 'not_found'));
   app.onError((error, c) => {
-    // The error's name only: its message or stack could carry what a request sent.
+    // The error's name only: its message or stack could carry what a request sent. The generic
+    // binary's operator keeps this line; the Worker stores no log, so its metrics count the class.
     console.error('neuron_internal_error', errorName(error));
+    c.set('error', errorClass(error));
     return refuse(c, 'internal_error');
   });
 
@@ -260,6 +268,8 @@ function record(sink: MetricsSink, c: EdgeContext, seconds: number): void {
   sink.increment(edgeRequestsTotal, { operation, status });
   const reason = c.get('reason');
   if (reason !== undefined) sink.increment(edgeRejectsTotal, { operation, reason });
+  const error = c.get('error');
+  if (error !== undefined) sink.increment(edgeInternalErrorsTotal, { operation, error });
   sink.observe(edgeRequestSeconds, seconds, { operation });
   const bytes = c.get('bodyBytes');
   if (bytes !== undefined) sink.increment(edgeBodyBytesTotal, { operation }, bytes);
@@ -269,6 +279,7 @@ function record(sink: MetricsSink, c: EdgeContext, seconds: number): void {
     ...(reason === undefined ? {} : { reason }),
     seconds,
     bodyBytes: bytes ?? 0,
+    ...(error === undefined ? {} : { error }),
   });
 }
 

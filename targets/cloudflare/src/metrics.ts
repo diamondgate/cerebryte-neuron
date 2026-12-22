@@ -12,6 +12,8 @@
 //   blob2    the status: the code the edge answered (200, 400, 403, 404, 405, 413, 415, 500 or
 //            503), or other
 //   blob3    the reason the edge refused it, or "" when it did not
+//   blob4    the class of error, when the edge itself failed and answered 500 internal_error
+//            (Error, TypeError, ..., DOMException, or other), or "" when it did not
 //   double1  1, the request
 //   double2  the seconds the edge took to answer
 //   double3  the body bytes read, 0 when none were
@@ -22,6 +24,8 @@
 //   edge_rejects_total      SUM(_sample_interval * double1) ... WHERE blob3 != '' GROUP BY blob1, blob3
 //   edge_request_seconds    SUM(_sample_interval * double2), its count SUM(_sample_interval * double1)
 //   edge_body_bytes_total   SUM(_sample_interval * double3) ... GROUP BY blob1
+//   edge_internal_errors_total
+//                           SUM(_sample_interval * double1) ... WHERE blob4 != '' GROUP BY blob1, blob4
 //
 // Every value is one of the catalogue's closed sets or a number, so no fleet id, address, path or
 // body is ever written; the time of each point is Analytics Engine's own. A request whose record
@@ -32,6 +36,7 @@ import {
   type AnsweredRequest,
   discardMetrics,
   edgeBodyBytesTotal,
+  edgeInternalErrorsTotal,
   edgeRejectsTotal,
   edgeRequestSeconds,
   edgeRequestsTotal,
@@ -47,10 +52,10 @@ export function analyticsEngineSink(dataset: AnalyticsEngineDataset | undefined)
     observe: () => undefined,
     request: (answered) => {
       if (!fits(answered)) return;
-      const { operation, status, reason = '', seconds, bodyBytes } = answered;
+      const { operation, status, reason = '', seconds, bodyBytes, error = '' } = answered;
       dataset.writeDataPoint({
         indexes: [operation],
-        blobs: [operation, status, reason],
+        blobs: [operation, status, reason, error],
         doubles: [1, seconds, bodyBytes],
       });
     },
@@ -58,11 +63,13 @@ export function analyticsEngineSink(dataset: AnalyticsEngineDataset | undefined)
 }
 
 /** Whether the record is one the edge's families take, each value in its closed set. */
-function fits({ operation, status, reason, seconds, bodyBytes }: AnsweredRequest): boolean {
+function fits({ operation, status, reason, seconds, bodyBytes, error }: AnsweredRequest): boolean {
   return (
     fitSample(edgeRequestsTotal, 'counter', { operation, status }, 1) !== undefined &&
     (reason === undefined ||
       fitSample(edgeRejectsTotal, 'counter', { operation, reason }, 1) !== undefined) &&
+    (error === undefined ||
+      fitSample(edgeInternalErrorsTotal, 'counter', { operation, error }, 1) !== undefined) &&
     fitSample(edgeRequestSeconds, 'summary', { operation }, seconds) !== undefined &&
     fitSample(edgeBodyBytesTotal, 'counter', { operation }, bodyBytes) !== undefined
   );
