@@ -4,6 +4,10 @@ import vector from '../../../spec/engine/session.json' with { type: 'json' };
 import signedObjects from '../../../spec/engine/signed-object.json' with { type: 'json' };
 import { createApp } from './app.js';
 import { parseConfig } from './config.js';
+import { encodeJsonMetrics, encodePrometheusText } from './metrics/encoders.js';
+import { neuronCatalogue } from './metrics/catalogue.js';
+import { MetricRegistry } from './metrics/registry.js';
+import type { MetricsSink } from './metrics/sink.js';
 import { edgeProblems } from './problem.js';
 import { bytes, headerFields, unsignedObject, uuid } from './protocol/signed-object.fixtures.js';
 
@@ -654,5 +658,259 @@ describe('a failure of the edge itself', () => {
     await expectProblem(res, 500, 'internal_error');
     expect(log).toHaveBeenCalledWith('neuron_internal_error', 'TypeError');
     expect(JSON.stringify(log.mock.calls)).not.toContain('MARKER');
+  });
+});
+
+describe("the edge's metrics", () => {
+  const config = parseConfig(JSON.stringify({ fleets: [{ id: FLEET }, { id: OTHER }] }));
+
+  /** An app whose every sample is kept as it was recorded, its duration as `seconds`. */
+  function recorded() {
+    const samples: unknown[] = [];
+    const sink: MetricsSink = {
+      increment: (family, labels, amount = 1) =>
+        samples.push(['increment', family.exportedName, labels, amount]),
+      observe: (family, seconds, labels) => {
+        samples.push(['observe', family.exportedName, labels, 'seconds']);
+        expect(Number.isFinite(seconds) && seconds >= 0).toBe(true);
+      },
+    };
+    return { app: createApp(config, sink), samples };
+  }
+
+  const requests = (operation: string, status: string) => [
+    'increment',
+    'neuron_edge_requests_total',
+    { operation, status },
+    1,
+  ];
+  const rejects = (operation: string, reason: string) => [
+    'increment',
+    'neuron_edge_rejects_total',
+    { operation, reason },
+    1,
+  ];
+  const seconds = (operation: string) => [
+    'observe',
+    'neuron_edge_request_seconds',
+    { operation },
+    'seconds',
+  ];
+  const bytes = (operation: string, amount: number) => [
+    'increment',
+    'neuron_edge_body_bytes_total',
+    { operation },
+    amount,
+  ];
+  const request = (path: string, init?: RequestInit) =>
+    new Request(`http://neuron.test${path}`, init);
+  const posting = (path: string, type: string, body: BodyInit) =>
+    request(path, { method: 'POST', body, headers: { 'content-type': type } });
+
+  const hello = object(vector.handshake.hello);
+  const truncated = object(vector.handshake.finish).subarray(0, 30);
+
+  it.each([
+    ['health', () => request('/health'), [requests('health', '200'), seconds('health')]],
+    [
+      'the document',
+      () => request('/openapi.json'),
+      [requests('openapi', '200'), seconds('openapi')],
+    ],
+    [
+      'the responder',
+      () => request(responder(FLEET)),
+      [requests('responder', '503'), rejects('responder', 'fleet_link_down'), seconds('responder')],
+    ],
+    [
+      'the responder by HEAD',
+      () => request(responder(FLEET), { method: 'HEAD' }),
+      [requests('responder', '503'), rejects('responder', 'fleet_link_down'), seconds('responder')],
+    ],
+    [
+      'a hello',
+      () => posting(sessions(FLEET), SIGNED_OBJECT, hello),
+      [
+        requests('hello', '503'),
+        rejects('hello', 'fleet_link_down'),
+        seconds('hello'),
+        bytes('hello', hello.length),
+      ],
+    ],
+    [
+      'a hello of another fleet',
+      () => posting(sessions(OTHER), SIGNED_OBJECT, hello),
+      [
+        requests('hello', '403'),
+        rejects('hello', 'wrong_fleet'),
+        seconds('hello'),
+        bytes('hello', hello.length),
+      ],
+    ],
+    [
+      'a truncated frame',
+      () => posting(frames(FLEET), SESSION_FRAME, truncated),
+      [
+        requests('frame', '400'),
+        rejects('frame', 'malformed_frame'),
+        seconds('frame'),
+        bytes('frame', truncated.length),
+      ],
+    ],
+    [
+      'a frame of another media type, before its body is read',
+      () => posting(frames(FLEET), SIGNED_OBJECT, truncated),
+      [requests('frame', '415'), rejects('frame', 'unsupported_media_type'), seconds('frame')],
+    ],
+    [
+      'another method on a served path',
+      () => request(sessions(FLEET), { method: 'PUT' }),
+      [requests('hello', '405'), rejects('hello', 'method_not_allowed'), seconds('hello')],
+    ],
+    [
+      'another method on health',
+      () => request('/health', { method: 'POST' }),
+      [requests('health', '405'), rejects('health', 'method_not_allowed'), seconds('health')],
+    ],
+    [
+      'an unknown path',
+      () => request('/nope'),
+      [requests('not_found', '404'), rejects('not_found', 'not_found'), seconds('not_found')],
+    ],
+  ])('counts %s by operation, status and reason', async (_, make, expected) => {
+    const { app, samples } = recorded();
+    await app.request(make());
+    expect(samples).toStrictEqual(expected);
+  });
+
+  it('counts a failure of the edge itself under its operation', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    class Unreadable extends Request {
+      override get body(): never {
+        throw new TypeError('the body cannot be read');
+      }
+    }
+    const { app, samples } = recorded();
+    await app.request(
+      new Unreadable(`http://neuron.test${frames(FLEET)}`, {
+        method: 'POST',
+        headers: { 'content-type': SESSION_FRAME },
+      }),
+    );
+    expect(samples).toStrictEqual([
+      requests('frame', '500'),
+      rejects('frame', 'internal_error'),
+      seconds('frame'),
+    ]);
+  });
+
+  it('counts the body bytes read, the chunk that ran past the bound included', async () => {
+    const { app, samples } = recorded();
+    const { stream } = countedBody(1024, (2 * MAXIMUM_HELLO) / 1024);
+    await app.request(
+      request(sessions(FLEET), {
+        method: 'POST',
+        body: stream,
+        duplex: 'half',
+        headers: { 'content-type': SIGNED_OBJECT },
+      } as RequestInit),
+    );
+    expect(samples).toContainEqual(bytes('hello', MAXIMUM_HELLO + 1024));
+  });
+
+  it('counts no body bytes for a declared length it refuses before reading', async () => {
+    const { app, samples } = recorded();
+    await app.request(
+      request(frames(FLEET), {
+        method: 'POST',
+        body: stalledBody(),
+        duplex: 'half',
+        headers: { 'content-type': SESSION_FRAME, 'content-length': String(MAXIMUM_FRAME + 1) },
+      } as RequestInit),
+    );
+    expect(samples).toStrictEqual([
+      requests('frame', '413'),
+      rejects('frame', 'body_too_large'),
+      seconds('frame'),
+    ]);
+  });
+
+  it('counts a fleet it does not serve exactly as an unknown path', async () => {
+    const counted = async (make: () => Request) => {
+      const { app, samples } = recorded();
+      await app.request(make());
+      return samples;
+    };
+    const expected = await counted(() => request('/nope'));
+    for (const make of [
+      () => request(responder(UNLISTED)),
+      () => request(responder(FLEET.toUpperCase())),
+      () => request(`/v1/fleets/${FLEET}/nope`),
+      () => request(`${sessions(FLEET)}/`),
+      () => request(sessions(UNLISTED), { method: 'PUT' }),
+      () => posting(sessions(UNLISTED), SIGNED_OBJECT, hello),
+      () => posting(frames(UNLISTED), SESSION_FRAME, truncated),
+      () =>
+        request(frames(UNLISTED), {
+          method: 'POST',
+          body: stalledBody(),
+          duplex: 'half',
+          headers: { 'content-type': SESSION_FRAME },
+        } as RequestInit),
+    ]) {
+      expect(await counted(make)).toStrictEqual(expected);
+    }
+  });
+
+  it('records nothing a request sent, and only values its catalogue lists', async () => {
+    const registry = new MetricRegistry(neuronCatalogue, 1_700_000_000);
+    const app = createApp(config, registry);
+    const marker = new TextEncoder().encode('MARKER-7f3a');
+    for (const path of [
+      '/health',
+      '/openapi.json',
+      responder(FLEET),
+      responder(UNLISTED),
+      `/v1/fleets/${FLEET}/MARKER-7f3a`,
+      '/MARKER-7f3a?MARKER-7f3a',
+    ]) {
+      await app.request(request(path, { headers: { 'x-marker': 'MARKER-7f3a' } }));
+    }
+    for (const path of [sessions(FLEET), frames(FLEET), sessions(UNLISTED)]) {
+      for (const type of [SIGNED_OBJECT, SESSION_FRAME, 'MARKER-7f3a']) {
+        await app.request(posting(`${path}?MARKER-7f3a`, type, marker));
+      }
+    }
+    const snapshot = registry.snapshot(1_700_000_100);
+    const families = snapshot.families.map((f) => f.name);
+    expect(families).not.toContain('neuron_metrics_series_dropped_total');
+    for (const text of [encodePrometheusText(snapshot), encodeJsonMetrics(snapshot)]) {
+      for (const sent of [FLEET, UNLISTED, 'MARKER', '/v1', 'fleets', 'neuron.test']) {
+        expect(text).not.toContain(sent);
+      }
+    }
+  });
+
+  it('answers exactly the same when its sink fails', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const fail = () => {
+      throw new Error('MARKER-7f3a');
+    };
+    const failing = createApp(config, { increment: fail, observe: fail });
+    const counting = createApp(config, new MetricRegistry(neuronCatalogue, 0));
+    for (const make of [
+      () => request('/health'),
+      () => request('/nope'),
+      () => request(responder(FLEET)),
+      () => request(responder(UNLISTED)),
+      () => request(sessions(FLEET), { method: 'PUT' }),
+      () => posting(sessions(FLEET), SIGNED_OBJECT, hello),
+      () => posting(frames(FLEET), SESSION_FRAME, truncated),
+    ]) {
+      const expected = await snapshot(await app.request(make()));
+      expect(await snapshot(await failing.request(make()))).toStrictEqual(expected);
+      expect(await snapshot(await counting.request(make()))).toStrictEqual(expected);
+    }
+    expect(log.mock.calls).toStrictEqual([['neuron_metrics_sink_error', 'Error']]);
   });
 });

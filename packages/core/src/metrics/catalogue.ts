@@ -1,0 +1,70 @@
+// Every metric Neuron records, compiled in (cerebryte-neuron#1, "Observability"). Only what Neuron
+// does today has a family; link, sign-in, admission, replay and push families come with those
+// features. A label value is never a fleet id, an address, a path or anything a request carried:
+// each family counts across every fleet this Neuron serves.
+import { edgeProblems, type EdgeReason } from '../problem.js';
+import { defineFamily } from './family.js';
+
+/**
+ * What the edge was asked: one of the paths it serves, or `not_found` for any other. A path that
+ * names a fleet this Neuron does not serve is `not_found` too, exactly as an unknown path, never
+ * the operation its path spells: the metrics must not tell the two apart, since the edge's answer
+ * does not.
+ */
+export const edgeOperations = [
+  'health',
+  'openapi',
+  'responder',
+  'hello',
+  'frame',
+  'not_found',
+] as const;
+export type EdgeOperation = (typeof edgeOperations)[number];
+
+/** The statuses the edge answers with; `other` for any other, which would be a defect. */
+export const edgeStatuses = [
+  ...new Set(['200', ...Object.values(edgeProblems).map(([status]) => String(status))]),
+  'other',
+] as const;
+
+/** The edge's reasons; `other` for a reason the catalogue does not list. */
+export const edgeReasons = [
+  ...(Object.keys(edgeProblems) as EdgeReason[]),
+  'other',
+] as const satisfies readonly (EdgeReason | 'other')[];
+
+export const edgeRequestsTotal = defineFamily(
+  'edge_requests_total',
+  'counter',
+  'Requests the edge answered, by operation and status.',
+  { labels: { operation: edgeOperations, status: edgeStatuses } },
+);
+
+export const edgeRejectsTotal = defineFamily(
+  'edge_rejects_total',
+  'counter',
+  'Requests the edge refused, by operation and reason.',
+  { labels: { operation: edgeOperations, reason: edgeReasons } },
+);
+
+export const edgeRequestSeconds = defineFamily(
+  'edge_request_seconds',
+  'summary',
+  'Time the edge took to answer, by operation.',
+  { unit: 'seconds', labels: { operation: edgeOperations } },
+);
+
+export const edgeBodyBytesTotal = defineFamily(
+  'edge_body_bytes_total',
+  'counter',
+  'Body bytes the edge read, by operation.',
+  { unit: 'bytes', labels: { operation: edgeOperations } },
+);
+
+/** Neuron's catalogue, besides the registry's own bookkeeping families. */
+export const neuronCatalogue = [
+  edgeRequestsTotal,
+  edgeRejectsTotal,
+  edgeRequestSeconds,
+  edgeBodyBytesTotal,
+] as const;

@@ -2,6 +2,7 @@ export { createApp, openApiDocument } from './app.js';
 export { ConfigError, FLEET_ID_PATTERN, MAXIMUM_FLEETS, parseConfig } from './config.js';
 export type { FleetConfig, NeuronConfig } from './config.js';
 export { CompositeSignatureError, verifyCompositeSignature } from './crypto/composite.js';
+export { neuronCatalogue } from './metrics/catalogue.js';
 export { encodeJsonMetrics, encodePrometheusText } from './metrics/encoders.js';
 export type { MetricFamily, MetricKind, MetricLabels, MetricUnit } from './metrics/family.js';
 export { MetricRegistry } from './metrics/registry.js';

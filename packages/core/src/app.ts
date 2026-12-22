@@ -8,9 +8,22 @@
 // type; the size, before the body is read past it; the structure. A request that passes every check
 // is answered 503 fleet_link_down until the coordinator link exists. Nothing in a request is
 // trusted, echoed or logged: Neuron routes ciphertext, and the fleet's verifiers check it all again.
+//
+// Every answer is counted once it is given, through the deployment's metrics sink: by operation,
+// status and reason, with the time taken and the body bytes read. Counting never changes an
+// answer, and a sink that fails loses only its sample.
 import { createRoute, OpenAPIHono, type RouteConfig, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import { FLEET_ID_PATTERN, type FleetConfig, type NeuronConfig, parseConfig } from './config.js';
+import {
+  edgeBodyBytesTotal,
+  type EdgeOperation,
+  edgeRejectsTotal,
+  edgeRequestSeconds,
+  edgeRequestsTotal,
+  edgeStatuses,
+} from './metrics/catalogue.js';
+import { discardMetrics, guardedSink, type MetricsSink } from './metrics/sink.js';
 import { type EdgeReason, problem, problemResponses } from './problem.js';
 import { toHex } from './protocol/bytes.js';
 import {
@@ -133,52 +146,87 @@ const documentConfig = {
   },
 };
 
-type Edge = { Variables: { fleet: FleetConfig } };
+type Edge = {
+  Variables: {
+    fleet: FleetConfig;
+    /** What the request is counted as: `not_found` until it reaches a path the edge serves. */
+    operation: EdgeOperation;
+    /** Why the edge refused it, once it has. */
+    reason: EdgeReason;
+    /** The body bytes read, once reading began. */
+    bodyBytes: number;
+  };
+};
 type EdgeContext = Context<Edge>;
 
-/** The relay operations, each documented by its route and answered by its handler. */
-const relayOperations: readonly [RouteConfig, (c: EdgeContext) => Promise<Response>][] = [
+/**
+ * The relay operations, each documented by its route, counted as its operation and answered by its
+ * handler.
+ */
+const relayOperations: readonly [
+  RouteConfig,
+  EdgeOperation,
+  (c: EdgeContext) => Promise<Response>,
+][] = [
   // Admission goes in each handler, once the engine specifies the relay token and relay-sign-in
   // (cerebryte#93 to #96): after the edge checks, and before anything reaches the fleet's link.
-  [responderRoute, async () => problem('fleet_link_down')],
-  [openSessionRoute, openSession],
-  [exchangeFrameRoute, exchangeFrame],
+  [responderRoute, 'responder', async (c) => refuse(c, 'fleet_link_down')],
+  [openSessionRoute, 'hello', openSession],
+  [exchangeFrameRoute, 'frame', exchangeFrame],
 ];
 
-export function createApp(config: NeuronConfig) {
+/** The edge's API, recording its metrics through `metrics`. */
+export function createApp(config: NeuronConfig, metrics: MetricsSink = discardMetrics) {
+  const sink = guardedSink(metrics);
   // Routes on the path exactly as received, never percent-decoded, so each path has one spelling.
   const app = new OpenAPIHono<Edge>({ getPath: (request) => new URL(request.url).pathname });
-  app.notFound(() => problem('not_found'));
-  app.onError((error) => {
+  app.notFound((c) => refuse(c, 'not_found'));
+  app.onError((error, c) => {
     // The error's name only: its message or stack could carry what a request sent.
     console.error('neuron_internal_error', error.name);
-    return problem('internal_error');
+    return refuse(c, 'internal_error');
   });
 
-  // The fleet check, before any method, media type or body is looked at.
+  // Around everything else, so every answer is counted, a refusal and a failure included.
+  app.use(async (c, next) => {
+    const started = performance.now();
+    c.set('operation', 'not_found');
+    await next();
+    record(sink, c, (performance.now() - started) / 1000);
+  });
+
+  // The fleet check, before any method, media type or body is looked at. A fleet it does not
+  // serve stops here, before its path's operation is known, so it is counted as an unknown path.
   app.use('/v1/fleets/*', async (c, next) => {
     const fleet = config.fleets.get(c.req.path.split('/')[3] ?? '');
-    if (!fleet) return problem('not_found');
+    if (!fleet) return refuse(c, 'not_found');
     c.set('fleet', fleet);
     await next();
   });
 
+  const served: (readonly [path: string, method: string, operation: EdgeOperation])[] = [
+    ['/health', 'GET', 'health'],
+    ['/openapi.json', 'GET', 'openapi'],
+    ...relayOperations.map(
+      ([route, operation]) => [routePath(route), route.method.toUpperCase(), operation] as const,
+    ),
+  ];
+  for (const [path, , operation] of served) {
+    app.use(path, async (c, next) => {
+      c.set('operation', operation);
+      await next();
+    });
+  }
+
   app.openapi(healthRoute, (c) => c.json({ status: 'ok' as const }, 200));
   app.doc31('/openapi.json', documentConfig);
-  const methods: [path: string, method: string][] = [
-    ['/health', 'GET'],
-    ['/openapi.json', 'GET'],
-  ];
-  for (const [route, handle] of relayOperations) {
+  for (const [route, , handle] of relayOperations) {
     app.openAPIRegistry.registerPath(route);
-    const path = route.path.replaceAll(/\{(\w+)\}/g, ':$1');
-    const method = route.method.toUpperCase();
-    app.on(method, path, handle);
-    methods.push([path, method]);
+    app.on(route.method.toUpperCase(), routePath(route), handle);
   }
   // A listed path asked with a method it does not take; after the routes, so it sees only those.
-  for (const [path, method] of methods) {
-    app.all(path, () => problem('method_not_allowed', method));
+  for (const [path, method] of served) {
+    app.all(path, (c) => refuse(c, 'method_not_allowed', method));
   }
 
   return app;
@@ -189,34 +237,60 @@ export function openApiDocument() {
   return createApp(parseConfig('{"fleets":[]}')).getOpenAPI31Document(documentConfig);
 }
 
+/** The route's path as Hono spells it, a parameter as `:name`. */
+function routePath(route: RouteConfig): string {
+  return route.path.replaceAll(/\{(\w+)\}/g, ':$1');
+}
+
+/** The refusal for `reason`, kept on the context to be counted. */
+function refuse(c: EdgeContext, reason: EdgeReason, allow?: string): Response {
+  c.set('reason', reason);
+  return problem(reason, allow);
+}
+
+/** Counts an answered request, every label from the catalogue's closed sets: nothing it sent. */
+function record(sink: MetricsSink, c: EdgeContext, seconds: number): void {
+  const operation = c.get('operation');
+  const status = String(c.res.status);
+  sink.increment(edgeRequestsTotal, {
+    operation,
+    status: (edgeStatuses as readonly string[]).includes(status) ? status : 'other',
+  });
+  const reason = c.get('reason');
+  if (reason !== undefined) sink.increment(edgeRejectsTotal, { operation, reason });
+  sink.observe(edgeRequestSeconds, seconds, { operation });
+  const bytes = c.get('bodyBytes');
+  if (bytes !== undefined) sink.increment(edgeBodyBytesTotal, { operation }, bytes);
+}
+
 async function openSession(c: EdgeContext): Promise<Response> {
-  const body = await readBody(c.req.raw, SIGNED_OBJECT, MAXIMUM_HELLO_LENGTH);
-  if (typeof body === 'string') return problem(body);
+  const body = await readBody(c, SIGNED_OBJECT, MAXIMUM_HELLO_LENGTH);
+  if (typeof body === 'string') return refuse(c, body);
   let header;
   try {
     ({ header } = parseSignedObject(body));
   } catch (error) {
     if (error instanceof SignedObjectRejection && isParseReason(error.reason)) {
-      return problem(error.reason);
+      return refuse(c, error.reason);
     }
     throw error;
   }
-  if (header.objectType !== 'session-hello') return problem('unexpected_object_type');
-  if (uuidText(header.fleetId) !== c.get('fleet').id) return problem('wrong_fleet');
-  return problem('fleet_link_down');
+  if (header.objectType !== 'session-hello') return refuse(c, 'unexpected_object_type');
+  if (uuidText(header.fleetId) !== c.get('fleet').id) return refuse(c, 'wrong_fleet');
+  return refuse(c, 'fleet_link_down');
 }
 
 async function exchangeFrame(c: EdgeContext): Promise<Response> {
-  const body = await readBody(c.req.raw, SESSION_FRAME, MAXIMUM_FRAME_LENGTH);
-  if (typeof body === 'string') return problem(body);
+  const body = await readBody(c, SESSION_FRAME, MAXIMUM_FRAME_LENGTH);
+  if (typeof body === 'string') return refuse(c, body);
   try {
     // The body is the edge's own buffer, so it is parsed in place rather than copied again.
     parseOwnedSessionFrame(body);
   } catch (error) {
-    if (error instanceof SessionFrameError) return problem(error.reason);
+    if (error instanceof SessionFrameError) return refuse(c, error.reason);
     throw error;
   }
-  return problem('fleet_link_down');
+  return refuse(c, 'fleet_link_down');
 }
 
 /** The smallest buffer a body is read into, once its first byte arrives. */
@@ -232,13 +306,15 @@ const INITIAL_BODY_CAPACITY = 64 << 10;
  * first byte, and the buffer starts at 64 KiB and doubles, up to the declared length or `maximum`,
  * so it holds at most twice what has arrived, and three times while it grows. A complete declared
  * body ends in one buffer of exactly its length. Every body is copied into the edge's own buffer,
- * never kept as a chunk the stream gave, so the edge can parse it in place.
+ * never kept as a chunk the stream gave, so the edge can parse it in place. The bytes read, a chunk
+ * that ran past the limit included, are kept on the context to be counted.
  */
 async function readBody(
-  request: Request,
+  c: EdgeContext,
   mediaType: string,
   maximum: number,
 ): Promise<Uint8Array | EdgeReason> {
+  const request = c.req.raw;
   if (!hasMediaType(request.headers.get('content-type'), mediaType)) {
     return 'unsupported_media_type';
   }
@@ -253,12 +329,14 @@ async function readBody(
   const limit = declared ?? maximum;
   let body = new Uint8Array(0);
   let length = 0;
+  let received = 0;
   const reader = request.body.getReader();
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       if (!(value instanceof Uint8Array)) return 'body_unreadable';
+      received += value.length;
       const end = length + value.length;
       if (end > limit) return 'body_too_large';
       if (end > body.length) {
@@ -276,6 +354,7 @@ async function readBody(
   } finally {
     // Stops a body refused part way, and releases a finished one; neither can fail the answer.
     reader.cancel().catch(() => undefined);
+    c.set('bodyBytes', received);
   }
   if (declared !== null && length !== declared) return 'body_unreadable';
   return length === body.length ? body : body.subarray(0, length);
