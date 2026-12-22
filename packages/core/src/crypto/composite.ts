@@ -54,10 +54,11 @@ export async function verifyCompositeSignature(
   context: Uint8Array,
 ): Promise<boolean> {
   // Copies, so the bytes checked are the bytes verified even if the caller reuses its buffers.
-  const key = publicKey.slice();
-  const sig = signature.slice();
-  const ctx = context.slice();
-  const msg = message.slice();
+  // Not slice(): Node's Buffer.prototype.slice returns a view.
+  const key = new Uint8Array(publicKey);
+  const sig = new Uint8Array(signature);
+  const ctx = new Uint8Array(context);
+  const msg = new Uint8Array(message);
   const subtle = globalThis.crypto.subtle as SubtleCrypto & ModernSubtleCrypto;
 
   if (
@@ -87,19 +88,13 @@ export async function verifyCompositeSignature(
     throw new CompositeSignatureError('malformed_public_key', { cause });
   }
 
-  if (ctx.length > MAX_CONTEXT_LENGTH) {
-    throw new CompositeSignatureError('context_too_long');
-  }
+  const representative = await messageRepresentative(msg, ctx);
 
   if (sig.length < MLDSA_SIGNATURE_LENGTH) {
     throw new CompositeSignatureError('malformed_signature');
   }
   const mldsaSignature = sig.subarray(0, MLDSA_SIGNATURE_LENGTH);
   const ecdsaSignature = rawFromCanonicalDer(sig.subarray(MLDSA_SIGNATURE_LENGTH));
-
-  // M' := Prefix || Label || len(ctx) || ctx || SHA-512(M) (RFC 10073 §2.2).
-  const preHash = new Uint8Array(await subtle.digest('SHA-512', msg));
-  const representative = new Uint8Array([...PREFIX, ...LABEL, ctx.length, ...ctx, ...preHash]);
 
   return (
     (await subtle.verify(
@@ -116,6 +111,21 @@ export async function verifyCompositeSignature(
       representative,
     ))
   );
+}
+
+/**
+ * M' := Prefix || Label || len(ctx) || ctx || SHA-512(M) (RFC 10073 §2.2). Exported for tests only;
+ * not part of the package API.
+ */
+export async function messageRepresentative(
+  message: Uint8Array<ArrayBuffer>,
+  context: Uint8Array<ArrayBuffer>,
+): Promise<Uint8Array<ArrayBuffer>> {
+  if (context.length > MAX_CONTEXT_LENGTH) {
+    throw new CompositeSignatureError('context_too_long');
+  }
+  const preHash = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-512', message));
+  return new Uint8Array([...PREFIX, ...LABEL, context.length, ...context, ...preHash]);
 }
 
 /**
