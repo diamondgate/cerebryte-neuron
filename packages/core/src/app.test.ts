@@ -1,9 +1,113 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import committed from '../../../openapi/neuron.openapi.json' with { type: 'json' };
+import vector from '../../../spec/engine/session.json' with { type: 'json' };
+import signedObjects from '../../../spec/engine/signed-object.json' with { type: 'json' };
 import { createApp } from './app.js';
+import { parseConfig } from './config.js';
+import { edgeProblems } from './problem.js';
+import { bytes, headerFields, unsignedObject, uuid } from './protocol/signed-object.fixtures.js';
+
+// The session vectors' fleet, in its one spelling, and another fleet both served.
+const FLEET = vector.fleet_id.toLowerCase();
+const OTHER = '0b9e8f4a-2c61-4d3e-9f70-5a1b2c3d4e5f';
+/** A well-formed fleet id this Neuron does not serve. */
+const UNLISTED = '9d3f2a10-7b4c-4e8d-a1f2-6c5b4a3d2e1f';
+const MAXIMUM_HELLO = 16 * 1024;
+const MAXIMUM_FRAME = 4_195_471;
+const SIGNED_OBJECT = 'application/vnd.cerebryte.signed-object';
+const SESSION_FRAME = 'application/vnd.cerebryte.session-frame';
+
+const app = createApp(parseConfig(JSON.stringify({ fleets: [{ id: FLEET }, { id: OTHER }] })));
+
+const objects: Record<string, string> = vector.objects;
+const object = (name: string) => {
+  const encoded = objects[name];
+  if (encoded === undefined) throw new Error(`no object named ${name}`);
+  return bytes(encoded);
+};
+
+const responder = (fleet: string) => `/v1/fleets/${fleet}/sessions/responder`;
+const sessions = (fleet: string) => `/v1/fleets/${fleet}/sessions`;
+const frames = (fleet: string) => `/v1/fleets/${fleet}/sessions/frames`;
+
+const post = (
+  path: string,
+  body: Uint8Array<ArrayBuffer>,
+  type: string | null,
+  headers: Record<string, string> = {},
+) =>
+  app.request(path, {
+    method: 'POST',
+    body,
+    headers: { ...(type === null ? {} : { 'content-type': type }), ...headers },
+  });
+const hello = (path: string, body: Uint8Array<ArrayBuffer>, headers?: Record<string, string>) =>
+  post(path, body, SIGNED_OBJECT, headers);
+const frame = (path: string, body: Uint8Array<ArrayBuffer>, headers?: Record<string, string>) =>
+  post(path, body, SESSION_FRAME, headers);
+
+/** A body of `chunks` chunks that counts those it was asked for, and whether it was cancelled. */
+function countedBody(chunk: number, chunks: number) {
+  const counter = { pulls: 0, cancelled: false };
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (counter.pulls === chunks) return controller.close();
+      counter.pulls++;
+      controller.enqueue(new Uint8Array(chunk).fill(0x5a));
+    },
+    cancel() {
+      counter.cancelled = true;
+    },
+  });
+  return { counter, stream };
+}
+
+/** A body that never arrives: a test that reads it never finishes. */
+const stalledBody = () =>
+  new ReadableStream<Uint8Array>({ pull: () => new Promise<void>(() => undefined) });
+
+const streamed = (
+  path: string,
+  type: string,
+  stream: ReadableStream,
+  headers: Record<string, string> = {},
+) =>
+  app.request(
+    new Request(`http://neuron.test${path}`, {
+      method: 'POST',
+      body: stream,
+      duplex: 'half',
+      headers: { 'content-type': type, ...headers },
+    } as RequestInit),
+  );
+
+/** Every header, as name and value pairs in order. */
+function headerList(res: Response): [string, string][] {
+  const list: [string, string][] = [];
+  res.headers.forEach((value, name) => list.push([name, value]));
+  return list;
+}
+
+/** Status, every header and the exact body bytes. */
+async function snapshot(res: Response) {
+  return {
+    status: res.status,
+    headers: headerList(res),
+    body: new Uint8Array(await res.arrayBuffer()),
+  };
+}
+
+async function expectProblem(res: Response, status: number, reason: string) {
+  expect(res.status).toBe(status);
+  expect(res.headers.get('content-type')).toBe('application/json');
+  expect(await res.text()).toBe(JSON.stringify({ reason }));
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('createApp', () => {
-  const app = createApp();
-
   it('reports health', async () => {
     const res = await app.request('/health');
 
@@ -22,9 +126,360 @@ describe('createApp', () => {
     });
   });
 
-  it('returns 404 for an unknown path', async () => {
-    const res = await app.request('/nope');
+  it('returns 404 not_found for an unknown path', async () => {
+    await expectProblem(await app.request('/nope'), 404, 'not_found');
+  });
 
-    expect(res.status).toBe(404);
+  it('serves every operation its document lists', async () => {
+    const operations = Object.entries(committed.paths).flatMap(([path, item]) =>
+      Object.keys(item).map((method) => ({
+        method: method.toUpperCase(),
+        path: path.replace('{fleetId}', FLEET),
+      })),
+    );
+    expect(operations.length).toBe(4);
+    for (const { method, path } of operations) {
+      const res = await app.request(path, { method });
+      expect([404, 405]).not.toContain(res.status);
+    }
+  });
+
+  it('answers with reasons the engine client accepts', () => {
+    for (const reason of Object.keys(edgeProblems)) {
+      expect(reason).toMatch(/^[a-z][a-z0-9_]{0,63}$/);
+    }
+  });
+});
+
+describe('the edge, for a fleet it does not serve', () => {
+  const notFound = () => app.request('/nope');
+
+  it.each([
+    ['an unknown path', '/v1/nope'],
+    ['an unknown path under a served fleet', `/v1/fleets/${FLEET}/nope`],
+    ['a served fleet alone', `/v1/fleets/${FLEET}`],
+    ['a trailing slash', `${sessions(FLEET)}/`],
+    ['the fleets alone', '/v1/fleets'],
+    ['an unlisted fleet', responder(UNLISTED)],
+    ['a served fleet in uppercase', responder(FLEET.toUpperCase())],
+    ['a served fleet without hyphens', responder(FLEET.replaceAll('-', ''))],
+    [
+      'a served fleet percent-encoded',
+      responder(`%${FLEET.charCodeAt(0).toString(16)}${FLEET.slice(1)}`),
+    ],
+    ['an operation percent-encoded', `/v1/fleets/${FLEET}/sessions/responde%72`],
+    ['a fleet id that is not a UUID', responder('fleet')],
+    ['an empty fleet id', '/v1/fleets//sessions/responder'],
+  ])('answers %s exactly as an unknown path', async (_, path) => {
+    const expected = await snapshot(await notFound());
+    expect(expected.status).toBe(404);
+    for (const method of ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS']) {
+      expect(await snapshot(await app.request(path, { method }))).toStrictEqual(expected);
+    }
+  });
+
+  it.each([
+    ['responder', responder, 'GET', null],
+    ['sessions', sessions, 'POST', SIGNED_OBJECT],
+    ['frames', frames, 'POST', SESSION_FRAME],
+  ] as const)(
+    'answers %s of an unlisted fleet as an unknown path, without waiting for the body',
+    async (_, path, method, type) => {
+      const expected = await snapshot(await notFound());
+      const res = await app.request(
+        new Request(`http://neuron.test${path(UNLISTED)}`, {
+          method,
+          ...(method === 'POST' ? { body: stalledBody(), duplex: 'half' } : {}),
+          headers: type ? { 'content-type': type } : {},
+        } as RequestInit),
+      );
+      expect(await snapshot(res)).toStrictEqual(expected);
+    },
+  );
+
+  it('answers a valid hello for an unlisted fleet as an unknown path', async () => {
+    const expected = await snapshot(await notFound());
+    const unlisted = createApp(parseConfig(JSON.stringify({ fleets: [{ id: OTHER }] })));
+    const res = await unlisted.request(sessions(FLEET), {
+      method: 'POST',
+      body: object(vector.handshake.hello),
+      headers: { 'content-type': SIGNED_OBJECT },
+    });
+    expect(await snapshot(res)).toStrictEqual(expected);
+  });
+
+  it('serves no fleet with an empty allowlist', async () => {
+    const empty = createApp(parseConfig('{"fleets":[]}'));
+    await expectProblem(await empty.request(responder(FLEET)), 404, 'not_found');
+  });
+});
+
+describe('the edge, for a served fleet', () => {
+  it.each([
+    [responder(FLEET), 'GET', ['POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS']],
+    [sessions(FLEET), 'POST', ['GET', 'HEAD', 'PUT', 'DELETE', 'OPTIONS']],
+    [frames(FLEET), 'POST', ['GET', 'HEAD', 'PUT', 'DELETE', 'OPTIONS']],
+    ['/health', 'GET', ['POST', 'DELETE']],
+    ['/openapi.json', 'GET', ['POST', 'PUT']],
+  ])('refuses %s by any method but %s', async (path, allow, methods) => {
+    for (const method of methods) {
+      const res = await app.request(path, { method });
+      expect(res.status).toBe(405);
+      expect(res.headers.get('allow')).toBe(allow);
+      if (method !== 'HEAD')
+        expect(await res.json()).toStrictEqual({ reason: 'method_not_allowed' });
+    }
+  });
+
+  it('answers the responder 503 fleet_link_down, with Retry-After', async () => {
+    const res = await app.request(responder(FLEET));
+    expect(res.headers.get('retry-after')).toBe('5');
+    await expectProblem(res, 503, 'fleet_link_down');
+  });
+
+  it('answers HEAD on the responder as GET, without a body', async () => {
+    const res = await app.request(responder(FLEET), { method: 'HEAD' });
+    expect(res.status).toBe(503);
+    expect(res.headers.get('retry-after')).toBe('5');
+    expect(await res.text()).toBe('');
+  });
+
+  describe.each([
+    ['sessions', sessions(FLEET), SIGNED_OBJECT, object(vector.handshake.hello)],
+    ['frames', frames(FLEET), SESSION_FRAME, object(vector.handshake.finish)],
+  ])('%s', (_, path, type, valid) => {
+    it.each([
+      ['no content type', null],
+      ['another media type', 'application/octet-stream'],
+      ['JSON', 'application/json'],
+      ['the other operation’s media type', type === SIGNED_OBJECT ? SESSION_FRAME : SIGNED_OBJECT],
+      ['a parameter', `${type}; charset=utf-8`],
+      ['a suffix', `${type}+json`],
+      ['a prefix of it', type.slice(0, -1)],
+    ])('refuses %s with 415 unsupported_media_type', async (_, contentType) => {
+      await expectProblem(await post(path, valid, contentType), 415, 'unsupported_media_type');
+    });
+
+    it('takes its media type in any case', async () => {
+      await expectProblem(await post(path, valid, type.toUpperCase()), 503, 'fleet_link_down');
+    });
+
+    it('checks the media type before the size', async () => {
+      const res = await post(path, valid, 'text/plain', { 'content-length': String(2 ** 40) });
+      await expectProblem(res, 415, 'unsupported_media_type');
+    });
+
+    it.each(['abc', '-1', '1.5', '1e3', '0x10', '1, 1', ''])(
+      'refuses a Content-Length of %o with 400 body_unreadable',
+      async (length) => {
+        await expectProblem(
+          await post(path, valid, type, { 'content-length': length }),
+          400,
+          'body_unreadable',
+        );
+      },
+    );
+
+    it('refuses a body that fails while it is read with 400 body_unreadable', async () => {
+      const failing = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(valid.subarray(0, 10));
+          controller.error(new Error('connection reset'));
+        },
+      });
+      await expectProblem(await streamed(path, type, failing), 400, 'body_unreadable');
+    });
+
+    it('refuses a body whose chunks are not bytes with 400 body_unreadable', async () => {
+      const text = new ReadableStream({
+        start(controller) {
+          controller.enqueue('not bytes');
+          controller.close();
+        },
+      });
+      await expectProblem(await streamed(path, type, text), 400, 'body_unreadable');
+    });
+
+    it('answers a valid body 503 fleet_link_down, with Retry-After', async () => {
+      const res = await post(path, valid, type);
+      expect(res.headers.get('retry-after')).toBe('5');
+      await expectProblem(res, 503, 'fleet_link_down');
+    });
+
+    it('takes a valid body streamed in small chunks', async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let offset = 0; offset < valid.length; offset += 7) {
+            controller.enqueue(valid.slice(offset, offset + 7));
+          }
+          controller.close();
+        },
+      });
+      await expectProblem(await streamed(path, type, stream), 503, 'fleet_link_down');
+    });
+
+    it('never echoes what the request sent', async () => {
+      const marker = new TextEncoder().encode('MARKER-7f3a');
+      const res = await post(`${path}?q=MARKER-7f3a`, marker, type, { 'x-marker': 'MARKER-7f3a' });
+      const text = await res.text();
+      expect(text).not.toContain('MARKER');
+      expect(headerList(res).flat().join('\n')).not.toContain('MARKER');
+    });
+  });
+});
+
+describe('POST /v1/fleets/{fleetId}/sessions', () => {
+  const path = sessions(FLEET);
+
+  it(`takes a body of ${MAXIMUM_HELLO} bytes, and refuses one more with 413 body_too_large`, async () => {
+    await expectProblem(await hello(path, new Uint8Array(MAXIMUM_HELLO)), 400, 'malformed');
+    await expectProblem(
+      await hello(path, new Uint8Array(MAXIMUM_HELLO + 1)),
+      413,
+      'body_too_large',
+    );
+  });
+
+  it('refuses a declared length over the bound without waiting for the body', async () => {
+    const res = await streamed(path, SIGNED_OBJECT, stalledBody(), {
+      'content-length': String(MAXIMUM_HELLO + 1),
+    });
+    await expectProblem(res, 413, 'body_too_large');
+  });
+
+  it('stops reading an undeclared body once it passes the bound', async () => {
+    const { counter, stream } = countedBody(1024, (2 * MAXIMUM_HELLO) / 1024);
+    await expectProblem(await streamed(path, SIGNED_OBJECT, stream), 413, 'body_too_large');
+    expect(counter.pulls).toBeLessThanOrEqual(MAXIMUM_HELLO / 1024 + 2);
+    expect(counter.cancelled).toBe(true);
+  });
+
+  it('keeps the bound for a body longer than it declares', async () => {
+    const { stream } = countedBody(1024, (2 * MAXIMUM_HELLO) / 1024);
+    const res = await streamed(path, SIGNED_OBJECT, stream, { 'content-length': '10' });
+    await expectProblem(res, 413, 'body_too_large');
+  });
+
+  it.each([
+    ['an empty body', new Uint8Array(0)],
+    ['bytes that are not a signed object', new TextEncoder().encode('{"hello":"coordinator"}')],
+    ['a truncated hello', object(vector.handshake.hello).subarray(0, 200)],
+    ['a hello with a trailing byte', Uint8Array.from([...object(vector.handshake.hello), 0])],
+    ['a session frame', object(vector.handshake.finish)],
+  ])('refuses %s with 400 malformed', async (_, body) => {
+    await expectProblem(await hello(path, body), 400, 'malformed');
+  });
+
+  it("passes on the parser's other structural reasons", async () => {
+    const fields = { objectType: 'session-hello', fleetId: uuid(FLEET), audience: 'coordinator' };
+    const newer = await unsignedObject(headerFields({ ...fields, minor: 1 }));
+    await expectProblem(await hello(path, newer), 400, 'unsupported_protocol_version');
+    const older = await unsignedObject(headerFields({ ...fields, major: 0 }));
+    await expectProblem(await hello(path, older), 400, 'protocol_version_below_floor');
+  });
+
+  it.each([
+    ['the session vector accept', object('accept')],
+    ['the signed-object vector job spec', bytes(signedObjects.objects.valid)],
+  ])('refuses %s, of another type, with 400 unexpected_object_type', async (_, body) => {
+    await expectProblem(await hello(path, body), 400, 'unexpected_object_type');
+  });
+
+  it("refuses a hello of another fleet than its path's with 403 wrong_fleet", async () => {
+    await expectProblem(
+      await hello(sessions(OTHER), object(vector.handshake.hello)),
+      403,
+      'wrong_fleet',
+    );
+  });
+
+  it('checks the object type before the fleet', async () => {
+    await expectProblem(
+      await hello(sessions(OTHER), object('accept')),
+      400,
+      'unexpected_object_type',
+    );
+  });
+
+  it.each(['hello', 'hello-expired', 'hello-to-worker', 'hello-unknown-signer'])(
+    'answers the vector hello %s 503 fleet_link_down: it checks structure, not signatures or freshness',
+    async (name) => {
+      await expectProblem(await hello(path, object(name)), 503, 'fleet_link_down');
+    },
+  );
+});
+
+describe('POST /v1/fleets/{fleetId}/sessions/frames', () => {
+  const path = frames(FLEET);
+  const frameSides = new Set(['finish', 'requests', 'responses']);
+  const steps = vector.cases
+    .filter(({ side }) => frameSides.has(side))
+    .flatMap(({ steps }) => steps);
+  const malformed = new Set(
+    steps.filter((s) => s.expect === 'malformed_frame').map((s) => s.object),
+  );
+  const parsed = [...new Set(steps.map((s) => s.object))].filter((name) => !malformed.has(name));
+
+  it.each([...malformed])('refuses the vector frame %s with 400 malformed_frame', async (name) => {
+    await expectProblem(await frame(path, object(name)), 400, 'malformed_frame');
+  });
+
+  it.each(parsed)('answers the vector frame %s 503 fleet_link_down', async (name) => {
+    await expectProblem(await frame(path, object(name)), 503, 'fleet_link_down');
+  });
+
+  it.each([
+    ['an empty body', new Uint8Array(0)],
+    ['a hello', object(vector.handshake.hello)],
+  ])('refuses %s with 400 malformed_frame', async (_, body) => {
+    await expectProblem(await frame(path, body), 400, 'malformed_frame');
+  });
+
+  it('refuses a declared length over the bound without waiting for the body', async () => {
+    for (const length of [MAXIMUM_FRAME + 1, 2 ** 53, '9'.repeat(400)]) {
+      const headers = { 'content-length': String(length) };
+      await expectProblem(
+        await streamed(path, SESSION_FRAME, stalledBody(), headers),
+        413,
+        'body_too_large',
+      );
+    }
+  });
+
+  it('stops reading an undeclared body once it passes the bound', async () => {
+    const chunk = 64 * 1024;
+    const { counter, stream } = countedBody(chunk, Math.ceil((2 * MAXIMUM_FRAME) / chunk));
+    await expectProblem(await streamed(path, SESSION_FRAME, stream), 413, 'body_too_large');
+    expect(counter.pulls).toBeLessThanOrEqual(Math.ceil(MAXIMUM_FRAME / chunk) + 2);
+    expect(counter.cancelled).toBe(true);
+  });
+
+  it(`reads a body of ${MAXIMUM_FRAME} bytes, and refuses one more with 413 body_too_large`, async () => {
+    // Not frames: the bound is checked on the bytes, before the structure.
+    await expectProblem(await frame(path, new Uint8Array(MAXIMUM_FRAME)), 400, 'malformed_frame');
+    await expectProblem(
+      await frame(path, new Uint8Array(MAXIMUM_FRAME + 1)),
+      413,
+      'body_too_large',
+    );
+  });
+});
+
+describe('a failure of the edge itself', () => {
+  it('is answered 500 internal_error, and logs the error name alone', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    class Unreadable extends Request {
+      override get body(): never {
+        throw new TypeError('MARKER-7f3a in the message');
+      }
+    }
+    const request = new Unreadable(`http://neuron.test${frames(FLEET)}`, {
+      method: 'POST',
+      headers: { 'content-type': SESSION_FRAME },
+    });
+    const res = await app.request(request);
+    await expectProblem(res, 500, 'internal_error');
+    expect(log).toHaveBeenCalledWith('neuron_internal_error', 'TypeError');
+    expect(JSON.stringify(log.mock.calls)).not.toContain('MARKER');
   });
 });

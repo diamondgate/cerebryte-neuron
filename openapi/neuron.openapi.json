@@ -2,7 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Cerebryte Neuron",
-    "version": "0.0.0"
+    "version": "0.0.0",
+    "description": "Neuron relays a fleet's sessions between its clients and its coordinator, and sees ciphertext and routing metadata only. Every refusal is a JSON `Problem` whose `reason` is a stable code, as the engine's.\n\nAny path not listed here, and any path naming a fleet this Neuron does not serve, is answered 404 `not_found`, identically. A listed path asked with another method is answered 405 `method_not_allowed`, with `Allow`. A failure of Neuron itself is answered 500 `internal_error`."
   },
   "components": {
     "schemas": {},
@@ -25,6 +26,351 @@
                     }
                   },
                   "required": ["status"]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/fleets/{fleetId}/sessions/responder": {
+      "get": {
+        "operationId": "getSessionResponder",
+        "summary": "Name the fleet's session responder",
+        "description": "Relays the engine's `getSessionResponder` to the fleet's coordinator, once the coordinator link exists.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "description": "The fleet, as its UUID in lowercase. A fleet Neuron does not serve is answered as a path it does not have."
+            },
+            "required": true,
+            "description": "The fleet, as its UUID in lowercase. A fleet Neuron does not serve is answered as a path it does not have.",
+            "name": "fleetId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "404": {
+            "description": "`not_found`: The path is not one Neuron serves, or names a fleet it does not serve.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": ["not_found"]
+                    }
+                  },
+                  "required": ["reason"]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`fleet_link_down`: The fleet is not connected to Neuron: a hint, never authenticated.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": ["fleet_link_down"]
+                    }
+                  },
+                  "required": ["reason"]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/fleets/{fleetId}/sessions": {
+      "post": {
+        "operationId": "openSession",
+        "summary": "Open a session with the fleet",
+        "description": "Relays the engine's `openSession` to the fleet's coordinator, once the coordinator link exists. Takes a `session-hello` of the path's fleet, at most 16384 bytes. Neuron checks its structure only; the coordinator checks it in full.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "description": "The fleet, as its UUID in lowercase. A fleet Neuron does not serve is answered as a path it does not have."
+            },
+            "required": true,
+            "description": "The fleet, as its UUID in lowercase. A fleet Neuron does not serve is answered as a path it does not have.",
+            "name": "fleetId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "One signed `session-hello` (the engine's docs/spec/session.md, \"The hello\"), exact bytes.",
+          "content": {
+            "application/vnd.cerebryte.signed-object": {
+              "schema": {
+                "type": "string",
+                "contentEncoding": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "400": {
+            "description": "`body_unreadable`: The body could not be read, or its `Content-Length` is not a length.\n\n`malformed`: The body is not a signed object (the engine's docs/spec/signed-object.md).\n\n`protocol_version_below_floor`: The signed object's protocol version is below the floor.\n\n`unsupported_protocol_version`: The signed object's protocol version is newer than known.\n\n`signer_list_mismatch`: The signature slots are not the protected header's signer list.\n\n`unexpected_object_type`: The signed object is not a `session-hello`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": [
+                        "body_unreadable",
+                        "malformed",
+                        "protocol_version_below_floor",
+                        "unsupported_protocol_version",
+                        "signer_list_mismatch",
+                        "unexpected_object_type"
+                      ]
+                    }
+                  },
+                  "required": ["reason"]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`wrong_fleet`: The hello's fleet is not the fleet its path names.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": ["wrong_fleet"]
+                    }
+                  },
+                  "required": ["reason"]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: The path is not one Neuron serves, or names a fleet it does not serve.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": ["not_found"]
+                    }
+                  },
+                  "required": ["reason"]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`body_too_large`: The body is longer than the operation takes; it was not read past that.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": ["body_too_large"]
+                    }
+                  },
+                  "required": ["reason"]
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: The body's `Content-Type` is not the operation's media type.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": ["unsupported_media_type"]
+                    }
+                  },
+                  "required": ["reason"]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`fleet_link_down`: The fleet is not connected to Neuron: a hint, never authenticated.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": ["fleet_link_down"]
+                    }
+                  },
+                  "required": ["reason"]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/fleets/{fleetId}/sessions/frames": {
+      "post": {
+        "operationId": "exchangeSessionFrame",
+        "summary": "Exchange a session frame with the fleet",
+        "description": "Relays the engine's `exchangeSessionFrame` to the fleet's coordinator, once the coordinator link exists. Takes one frame, at most 4 195 471 bytes. Neuron checks its structure only and never opens it.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "description": "The fleet, as its UUID in lowercase. A fleet Neuron does not serve is answered as a path it does not have."
+            },
+            "required": true,
+            "description": "The fleet, as its UUID in lowercase. A fleet Neuron does not serve is answered as a path it does not have.",
+            "name": "fleetId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "One session frame (the engine's docs/spec/session.md, \"Frames\"), exact bytes.",
+          "content": {
+            "application/vnd.cerebryte.session-frame": {
+              "schema": {
+                "type": "string",
+                "contentEncoding": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "400": {
+            "description": "`body_unreadable`: The body could not be read, or its `Content-Length` is not a length.\n\n`malformed_frame`: The body is not a session frame (the engine's docs/spec/session.md, \"Frames\").",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": ["body_unreadable", "malformed_frame"]
+                    }
+                  },
+                  "required": ["reason"]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: The path is not one Neuron serves, or names a fleet it does not serve.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": ["not_found"]
+                    }
+                  },
+                  "required": ["reason"]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`body_too_large`: The body is longer than the operation takes; it was not read past that.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": ["body_too_large"]
+                    }
+                  },
+                  "required": ["reason"]
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: The body's `Content-Type` is not the operation's media type.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": ["unsupported_media_type"]
+                    }
+                  },
+                  "required": ["reason"]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`fleet_link_down`: The fleet is not connected to Neuron: a hint, never authenticated.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": ["fleet_link_down"]
+                    }
+                  },
+                  "required": ["reason"]
                 }
               }
             }
