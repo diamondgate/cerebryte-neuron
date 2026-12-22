@@ -107,7 +107,12 @@ describe('session frame vectors', () => {
     expect(malformedNames.size).toBeGreaterThan(0);
     expect(parsedNames.length).toBeGreaterThan(0);
     expect(otherSessionNames.size).toBeGreaterThan(0);
-    for (const name of malformedNames) expect(parsedNames).not.toContain(name);
+    // A frame object is either malformed in every step that uses it or in none, so splitting
+    // the names into malformed and parsed loses no expectation.
+    for (const name of malformedNames) {
+      const expects = frameSteps.filter((step) => step.object === name).map((step) => step.expect);
+      expect(expects.every((reason) => reason === 'malformed_frame')).toBe(true);
+    }
   });
 
   it.each([...malformedNames])('refuses %s as malformed_frame', (name) => {
