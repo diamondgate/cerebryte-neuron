@@ -8,7 +8,14 @@
   "compatibility_flags": ["webcrypto_modern_algorithms"],
   "workers_dev": false,
   "preview_urls": false,
-  "observability": { "enabled": true },
+  // Neuron's own log lines (error names only) are kept. Cloudflare's per-request invocation logs
+  // are off: each would record the request URL (with the fleet id), the request headers and the
+  // client's IP address. Traces stay off for the same reason.
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
+    "traces": { "enabled": false },
+  },
   "vars": {
     // The fleets this Neuron serves, as JSON: {"fleets":[{"id":"<fleet UUID, lowercase>"}]}. Empty
     // here; each deployment lists its own. Every value is public.
