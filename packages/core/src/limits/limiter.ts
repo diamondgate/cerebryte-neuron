@@ -30,7 +30,7 @@ export interface RateLimits {
   readonly fleetSignIn: RateLimiter;
 }
 
-/** The starting allowances (cerebryte-neuron#1, "Abuse resistance"); wrangler.jsonc sets the same. */
+/** The starting allowances (cerebryte-neuron#1, "Abuse resistance"), as wrangler.jsonc sets. */
 export const STARTING_RATE_LIMITS = {
   address: { limit: 120, periodSeconds: 60 },
   addressSignIn: { limit: 10, periodSeconds: 60 },

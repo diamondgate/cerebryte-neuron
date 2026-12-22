@@ -12,9 +12,25 @@ function manualClock(start = 0) {
   };
 }
 
-/** A bucket on a manual clock, with the Map its keys are held in. */
+/** A bucket on a manual clock. */
 function bucket(options: Partial<TokenBucketOptions> = {}) {
   const time = manualClock();
+  const limiter = tokenBucket({
+    capacity: 3,
+    refillPerSecond: 1,
+    maxKeys: 8,
+    clock: time.clock,
+    ...options,
+  });
+  return { limiter, time };
+}
+
+/**
+ * A bucket whose Maps are watched until the test ends, and how many keys it holds: its two newest
+ * Maps are its generations, the older made first. Only its takes may run while it is counted, so
+ * that every Map made is one of its own.
+ */
+function watched(options: Partial<TokenBucketOptions> = {}) {
   const maps: Map<unknown, unknown>[] = [];
   class Watched<K, V> extends Map<K, V> {
     constructor(entries?: readonly (readonly [K, V])[] | null) {
@@ -23,18 +39,8 @@ function bucket(options: Partial<TokenBucketOptions> = {}) {
     }
   }
   vi.stubGlobal('Map', Watched);
-  try {
-    const limiter = tokenBucket({
-      capacity: 3,
-      refillPerSecond: 1,
-      maxKeys: 8,
-      clock: time.clock,
-      ...options,
-    });
-    return { limiter, time, held: () => maps.reduce((sum, map) => sum + map.size, 0) };
-  } finally {
-    vi.unstubAllGlobals();
-  }
+  const held = () => maps.slice(-2).reduce((sum, map) => sum + map.size, 0);
+  return { ...bucket(options), held };
 }
 
 /** The outcome of `count` takes of `key`. */
@@ -46,6 +52,7 @@ async function takes(limiter: { take(key: string): Promise<boolean> }, key: stri
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('tokenBucket', () => {
@@ -151,46 +158,83 @@ describe('tokenBucket', () => {
   });
 
   it('holds at most maxKeys keys, however many it sees', async () => {
-    const { limiter, held } = bucket({ maxKeys: 1_000 });
-    for (let i = 0; i < 100_000; i++) await limiter.take(`key-${i}`);
-    expect(held()).toBe(1_000);
+    const { limiter, held } = watched({ maxKeys: 1_000 });
+    let most = 0;
+    for (let i = 0; i < 100_000; i++) {
+      await limiter.take(`key-${i}`);
+      most = Math.max(most, held());
+    }
+    vi.unstubAllGlobals();
+    expect(most).toBe(1_000);
   });
 
   it('holds at most its starting maximum under a flood of distinct keys', async () => {
-    const { limiter, held, time } = bucket({ maxKeys: STARTING_MAXIMUM_KEYS });
+    const { limiter, held, time } = watched({ maxKeys: STARTING_MAXIMUM_KEYS });
+    let most = 0;
     for (let i = 0; i < 100_000; i++) {
       time.advance(1);
       await limiter.take(`2001:db8:${i.toString(16)}::/64`);
+      most = Math.max(most, held());
     }
-    expect(held()).toBe(STARTING_MAXIMUM_KEYS);
+    vi.unstubAllGlobals();
+    expect(most).toBe(STARTING_MAXIMUM_KEYS);
   });
 
-  it('forgets the least recently seen key first, which starts again full', async () => {
-    const { limiter } = bucket({ capacity: 1, maxKeys: 3 });
-    for (const key of ['a', 'b', 'c']) await limiter.take(key);
-    await limiter.take('d');
+  it('takes no longer per new key at its starting maximum than with a few keys', async () => {
+    /** The fastest of three runs of takes of new keys, once maxKeys is reached, per take. */
+    const perTake = async (maxKeys: number) => {
+      const limiter = tokenBucket({ capacity: 3, refillPerSecond: 1, maxKeys, clock: () => 0 });
+      let i = 0;
+      for (; i < 2 * maxKeys; i++) await limiter.take(`key-${i}`);
+      let fastest = Infinity;
+      for (let run = 0; run < 3; run++) {
+        const started = performance.now();
+        for (let j = 0; j < 20_000; j++, i++) await limiter.take(`key-${i}`);
+        fastest = Math.min(fastest, (performance.now() - started) / 20_000);
+      }
+      return fastest;
+    };
+    const few = await perTake(64);
+    // Searching for a key to forget made this some 30 times slower; a flat cost is about 1.2.
+    expect(await perTake(STARTING_MAXIMUM_KEYS)).toBeLessThan(5 * few);
+  });
+
+  it('forgets a key once maxKeys others arrive after it, and it starts again full', async () => {
+    const { limiter } = bucket({ capacity: 1, maxKeys: 8 });
+    await limiter.take('a');
+    for (let i = 0; i < 8; i++) await limiter.take(`other-${i}`);
     expect(await limiter.take('a')).toBe(true);
-    expect(await limiter.take('c')).toBe(false);
-    expect(await limiter.take('d')).toBe(false);
   });
 
-  it('keeps a limited key limited while it keeps trying, whatever else arrives', async () => {
-    const { limiter, time } = bucket({ capacity: 1, refillPerSecond: 1 / 60, maxKeys: 4 });
+  it('keeps a limited key limited while maxKeys/2 others arrive between its tries', async () => {
+    const { limiter, time } = bucket({ capacity: 1, refillPerSecond: 1 / 60, maxKeys: 8 });
     await limiter.take('attacker');
     for (let round = 0; round < 1_000; round++) {
       time.advance(10);
-      // Fewer new keys than maxKeys between two of its tries: it is never the least recently seen.
-      for (let i = 0; i < 3; i++) await limiter.take(`other-${round}-${i}`);
+      for (let i = 0; i < 4; i++) await limiter.take(`other-${round}-${i}`);
       expect(await limiter.take('attacker')).toBe(false);
     }
   });
 
-  it('forgets a limited key only once maxKeys others arrive after its last try', async () => {
-    const { limiter } = bucket({ capacity: 1, refillPerSecond: 1 / 60, maxKeys: 4 });
+  it('keeps each key a refused take refreshes, wherever it falls in a generation', async () => {
+    for (let offset = 0; offset < 8; offset++) {
+      const { limiter } = bucket({ capacity: 1, refillPerSecond: 1 / 60, maxKeys: 8 });
+      for (let i = 0; i < offset; i++) await limiter.take(`before-${i}`);
+      await limiter.take('attacker');
+      for (let i = 0; i < 4; i++) await limiter.take(`after-${i}`);
+      expect(await limiter.take('attacker')).toBe(false);
+    }
+  });
+
+  it('moves a key seen again from the older generation into the newer', async () => {
+    const { limiter } = bucket({ capacity: 1, refillPerSecond: 1 / 60, maxKeys: 8 });
     await limiter.take('attacker');
-    for (let i = 0; i < 3; i++) await limiter.take(`other-${i}`);
+    for (let i = 0; i < 4; i++) await limiter.take(`first-${i}`);
+    // Now in the older generation; a try moves it, so the next rotation keeps it.
     expect(await limiter.take('attacker')).toBe(false);
-    for (let i = 3; i < 7; i++) await limiter.take(`other-${i}`);
+    for (let i = 0; i < 4; i++) await limiter.take(`second-${i}`);
+    expect(await limiter.take('attacker')).toBe(false);
+    for (let i = 0; i < 8; i++) await limiter.take(`third-${i}`);
     expect(await limiter.take('attacker')).toBe(true);
   });
 
@@ -208,8 +252,9 @@ describe('tokenBucket', () => {
     ['a refill that is not a number', { refillPerSecond: NaN }],
     ['an infinite refill', { refillPerSecond: Infinity }],
     ['maxKeys of 0', { maxKeys: 0 }],
+    ['maxKeys of 1, too few for two generations', { maxKeys: 1 }],
     ['fractional maxKeys', { maxKeys: 2.5 }],
-    ['maxKeys over 2^24', { maxKeys: 2 ** 24 + 1 }],
+    ['maxKeys over 2^20', { maxKeys: 2 ** 20 + 1 }],
     ['infinite maxKeys', { maxKeys: Infinity }],
     ['a clock that is not a function', { clock: 5 as unknown as () => number }],
   ])('refuses %s when it is made', (_, options) => {
@@ -220,8 +265,8 @@ describe('tokenBucket', () => {
 
   it('takes the bounds themselves', () => {
     for (const options of [
-      { capacity: 1, refillPerSecond: 1 / 86_400, maxKeys: 1 },
-      { capacity: 2 ** 24, refillPerSecond: 1e6, maxKeys: 2 ** 24 },
+      { capacity: 1, refillPerSecond: 1 / 86_400, maxKeys: 2 },
+      { capacity: 2 ** 24, refillPerSecond: 1e6, maxKeys: 2 ** 20 },
     ]) {
       expect(() => tokenBucket({ ...options, clock: () => 0 })).not.toThrow();
     }

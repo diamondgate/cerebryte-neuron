@@ -1,5 +1,6 @@
 // The key a client's address is limited by. Where the address comes from is the target's: the
-// Cloudflare Worker reads the address Cloudflare saw, and the generic binary will take its socket's.
+// Cloudflare Worker reads the address Cloudflare saw, and the generic binary will take its
+// socket's.
 // The key goes to the address limits and nowhere else: never to a metric, a log or an answer.
 
 /** The longest an address is as text: an IPv6 address ending in an IPv4 one. */
