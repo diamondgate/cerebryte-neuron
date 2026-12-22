@@ -506,39 +506,125 @@ describe('POST /v1/fleets/{fleetId}/sessions/frames', () => {
     expect(counter.cancelled).toBe(true);
   });
 
-  it('holds a frame of the largest size once, declared or not', async () => {
-    // Every buffer of a megabyte or more made with `new Uint8Array` while the request is answered:
-    // the edge's own, and any copy of it. Chunks of 64 KiB are below the threshold.
-    const largest = largestFrame();
-    for (const headers of [{ 'content-length': String(MAXIMUM_FRAME) }, {}]) {
-      const sizes: number[] = [];
-      const Real = Uint8Array;
-      vi.stubGlobal(
-        'Uint8Array',
-        new Proxy(Real, {
-          construct(target, args, newTarget) {
-            const array = Reflect.construct(target, args, newTarget) as Uint8Array;
-            if (array.length >= 1 << 20) sizes.push(array.length);
-            return array;
-          },
-        }),
-      );
-      try {
-        let offset = 0;
-        const stream = new ReadableStream<Uint8Array>({
-          pull(controller) {
-            if (offset >= largest.length) return controller.close();
-            controller.enqueue(largest.slice(offset, offset + 64 * 1024));
-            offset += 64 * 1024;
-          },
-        });
-        const res = await streamed(path, SESSION_FRAME, stream, headers);
-        await expectProblem(res, 503, 'fleet_link_down');
-      } finally {
-        vi.unstubAllGlobals();
-      }
-      expect(sizes).toStrictEqual([MAXIMUM_FRAME]);
+  /** The length of every buffer of 64 KiB or more made with `new Uint8Array` while `run` runs. */
+  async function allocations(run: (sizes: number[]) => Promise<void>): Promise<number[]> {
+    const sizes: number[] = [];
+    const Real = Uint8Array;
+    vi.stubGlobal(
+      'Uint8Array',
+      new Proxy(Real, {
+        construct(target, args, newTarget) {
+          const array = Reflect.construct(target, args, newTarget) as Uint8Array;
+          if (array.length >= 64 * 1024) sizes.push(array.length);
+          return array;
+        },
+      }),
+    );
+    try {
+      await run(sizes);
+    } finally {
+      vi.unstubAllGlobals();
     }
+    return sizes;
+  }
+
+  /**
+   * A body sent in 64 KiB chunks, each only when the edge asks for it, until `stopAt` bytes have
+   * gone; it then waits for `fail`, which ends the request.
+   */
+  function pacedBody(data: Uint8Array, stopAt = data.length) {
+    let sent = 0;
+    let fail = (_: Error) => undefined as void;
+    let stalled = () => undefined as void;
+    const atStop = new Promise<void>((resolve) => (stalled = resolve));
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          fail = (error) => controller.error(error);
+        },
+        pull(controller) {
+          if (sent >= data.length) return controller.close();
+          if (sent >= stopAt) {
+            stalled();
+            return new Promise<void>(() => undefined);
+          }
+          controller.enqueue(data.slice(sent, sent + 64 * 1024));
+          sent += 64 * 1024;
+        },
+      },
+      // Asked for only when the edge reads, so whatever was sent has been taken in.
+      { highWaterMark: 0 },
+    );
+    return { stream, atStop, sent: () => Math.min(sent, data.length), fail: (e: Error) => fail(e) };
+  }
+
+  /** 64 KiB, doubling, up to the largest frame: the buffers a largest frame grows through. */
+  const growth = (() => {
+    const sizes = [];
+    for (let size = 64 * 1024; size < MAXIMUM_FRAME; size *= 2) sizes.push(size);
+    return [...sizes, MAXIMUM_FRAME];
+  })();
+
+  it.each([
+    ['declared', { 'content-length': String(MAXIMUM_FRAME) }],
+    ['undeclared', {}],
+  ])(
+    'grows its buffer with a %s frame of the largest size, ending in one of exactly its size',
+    async (_, headers) => {
+      const largest = largestFrame();
+      const sizes = await allocations(async () => {
+        const res = await streamed(path, SESSION_FRAME, pacedBody(largest).stream, headers);
+        await expectProblem(res, 503, 'fleet_link_down');
+      });
+      expect(sizes).toStrictEqual(growth);
+    },
+  );
+
+  it('allocates nothing for a declared length whose body never arrives', async () => {
+    const { stream, atStop, fail } = pacedBody(largestFrame(), 0);
+    const sizes = await allocations(async () => {
+      const answer = streamed(path, SESSION_FRAME, stream, {
+        'content-length': String(MAXIMUM_FRAME),
+      });
+      await atStop;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      fail(new Error('the client went away'));
+      await expectProblem(await answer, 400, 'body_unreadable');
+    });
+    expect(sizes).toStrictEqual([]);
+  });
+
+  it('holds at most twice what has arrived, and three times while it grows', async () => {
+    const largest = largestFrame();
+    const { stream, atStop, sent, fail } = pacedBody(largest, Math.ceil(MAXIMUM_FRAME / 2));
+    const sizes = await allocations(async (sizes) => {
+      const answer = streamed(path, SESSION_FRAME, stream, {
+        'content-length': String(MAXIMUM_FRAME),
+      });
+      await atStop;
+      const received = sent();
+      expect(received).toBeGreaterThanOrEqual(MAXIMUM_FRAME / 2);
+      // The newest buffer is the one held; the one before it is held only while it is copied.
+      const [held = 0, previous = 0] = [...sizes].reverse();
+      expect(held).toBeLessThanOrEqual(2 * received);
+      expect(held + previous).toBeLessThanOrEqual(3 * received);
+      fail(new Error('the client went away'));
+      await expectProblem(await answer, 400, 'body_unreadable');
+    });
+    expect(sizes.at(-1)).toBeLessThan(MAXIMUM_FRAME);
+  });
+
+  it('copies a body that came as one chunk in shared memory, rather than failing', async () => {
+    const valid = object(vector.handshake.finish);
+    const shared = new Uint8Array(new SharedArrayBuffer(valid.length));
+    shared.set(valid);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(shared);
+        controller.close();
+      },
+    });
+    await expectProblem(await streamed(path, SESSION_FRAME, stream), 503, 'fleet_link_down');
   });
 
   it(`reads a body of ${MAXIMUM_FRAME} bytes, and refuses one more with 413 body_too_large`, async () => {

@@ -44,8 +44,11 @@ const BUCKET_LENGTH = 1024;
 const TAG_LENGTH = 16;
 /** 4 MiB: 4096 buckets. */
 const MAXIMUM_PLAINTEXT_LENGTH = 4 << 20;
-/** The engine's Frame.maximumCount: a finish holding the largest plaintext, 4 195 471 bytes. */
-const MAXIMUM_FRAME_LENGTH =
+/**
+ * The engine's Frame.maximumCount: a finish holding the largest plaintext, 4 195 471 bytes.
+ * Exported within the package only; others ask exceedsMaximumFrameLength.
+ */
+export const MAXIMUM_FRAME_LENGTH =
   HEADER_LENGTH + 4 + ENCAPSULATION_LENGTH + 4 + MAXIMUM_PLAINTEXT_LENGTH + TAG_LENGTH;
 const TYPES: Readonly<Record<number, SessionFrameType>> = {
   1: 'finish',

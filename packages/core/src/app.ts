@@ -14,7 +14,7 @@ import { FLEET_ID_PATTERN, type FleetConfig, type NeuronConfig, parseConfig } fr
 import { type EdgeReason, problem, problemResponses } from './problem.js';
 import { toHex } from './protocol/bytes.js';
 import {
-  exceedsMaximumFrameLength,
+  MAXIMUM_FRAME_LENGTH,
   parseOwnedSessionFrame,
   SessionFrameError,
 } from './protocol/session-frame.js';
@@ -190,7 +190,7 @@ export function openApiDocument() {
 }
 
 async function openSession(c: EdgeContext): Promise<Response> {
-  const body = await readBody(c.req.raw, SIGNED_OBJECT, (length) => length > MAXIMUM_HELLO_LENGTH);
+  const body = await readBody(c.req.raw, SIGNED_OBJECT, MAXIMUM_HELLO_LENGTH);
   if (typeof body === 'string') return problem(body);
   let header;
   try {
@@ -207,7 +207,7 @@ async function openSession(c: EdgeContext): Promise<Response> {
 }
 
 async function exchangeFrame(c: EdgeContext): Promise<Response> {
-  const body = await readBody(c.req.raw, SESSION_FRAME, exceedsMaximumFrameLength);
+  const body = await readBody(c.req.raw, SESSION_FRAME, MAXIMUM_FRAME_LENGTH);
   if (typeof body === 'string') return problem(body);
   try {
     // The body is the edge's own buffer, so it is parsed in place rather than copied again.
@@ -219,18 +219,25 @@ async function exchangeFrame(c: EdgeContext): Promise<Response> {
   return problem('fleet_link_down');
 }
 
+/** The smallest buffer a body is read into, once its first byte arrives. */
+const INITIAL_BODY_CAPACITY = 64 << 10;
+
 /**
- * The request's body, once its media type is `mediaType`, or the reason it is refused. A declared
- * length that `tooLong` refuses is refused before anything is read. A declared length within the
- * bound is read into one buffer of exactly that size, and a body that runs past it or ends short
- * of it is refused, so the body is held once. A body without one is read only until it grows past
- * what `tooLong` allows, and its chunks are joined once at the end, when they and the join are
- * briefly held together. The buffer returned is the edge's alone.
+ * The request's body, once its media type is `mediaType`, or the reason it is refused: at most
+ * `maximum` bytes, and exactly its Content-Length when it declares one. A declared length over
+ * `maximum` is refused before anything is read; a body that runs past its limit is refused as
+ * soon as it does, and one that ends short of its declared length once it ends.
+ *
+ * Memory follows the bytes received, never the length declared: nothing is allocated before the
+ * first byte, and the buffer starts at 64 KiB and doubles, up to the declared length or `maximum`,
+ * so it holds at most twice what has arrived, and three times while it grows. A complete declared
+ * body ends in one buffer of exactly its length. Every body is copied into the edge's own buffer,
+ * never kept as a chunk the stream gave, so the edge can parse it in place.
  */
 async function readBody(
   request: Request,
   mediaType: string,
-  tooLong: (length: number) => boolean,
+  maximum: number,
 ): Promise<Uint8Array | EdgeReason> {
   if (!hasMediaType(request.headers.get('content-type'), mediaType)) {
     return 'unsupported_media_type';
@@ -240,11 +247,11 @@ async function readBody(
   if (header !== null) {
     if (!/^[0-9]+$/.test(header)) return 'body_unreadable';
     declared = Number(header);
-    if (!Number.isSafeInteger(declared) || tooLong(declared)) return 'body_too_large';
+    if (!Number.isSafeInteger(declared) || declared > maximum) return 'body_too_large';
   }
   if (!request.body) return declared ? 'body_unreadable' : new Uint8Array(0);
-  const buffer = declared === null ? null : new Uint8Array(declared);
-  const chunks: Uint8Array[] = [];
+  const limit = declared ?? maximum;
+  let body = new Uint8Array(0);
   let length = 0;
   const reader = request.body.getReader();
   try {
@@ -253,9 +260,15 @@ async function readBody(
       if (done) break;
       if (!(value instanceof Uint8Array)) return 'body_unreadable';
       const end = length + value.length;
-      if (buffer ? end > buffer.length : tooLong(end)) return 'body_too_large';
-      if (buffer) buffer.set(value, length);
-      else chunks.push(value);
+      if (end > limit) return 'body_too_large';
+      if (end > body.length) {
+        const grown = new Uint8Array(
+          Math.min(limit, Math.max(end, 2 * body.length, INITIAL_BODY_CAPACITY)),
+        );
+        grown.set(body.subarray(0, length));
+        body = grown;
+      }
+      body.set(value, length);
       length = end;
     }
   } catch {
@@ -264,21 +277,8 @@ async function readBody(
     // Stops a body refused part way, and releases a finished one; neither can fail the answer.
     reader.cancel().catch(() => undefined);
   }
-  if (buffer) return length === buffer.length ? buffer : 'body_unreadable';
-  return join(chunks, length);
-}
-
-/** The chunks as one buffer: the chunk itself when there is only one. */
-function join(chunks: Uint8Array[], length: number): Uint8Array {
-  const [first] = chunks;
-  if (first && chunks.length === 1) return first;
-  const body = new Uint8Array(length);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return body;
+  if (declared !== null && length !== declared) return 'body_unreadable';
+  return length === body.length ? body : body.subarray(0, length);
 }
 
 /** The media type alone, compared without case; a parameter is refused, since neither type has one. */
