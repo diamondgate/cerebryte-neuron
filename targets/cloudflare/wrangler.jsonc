@@ -8,7 +8,18 @@
   "compatibility_flags": ["webcrypto_modern_algorithms"],
   "workers_dev": false,
   "preview_urls": false,
-  "observability": { "enabled": true },
+  // Cloudflare's per-request invocation logs are off: each would keep the request URL, the
+  // request headers (including the client's IP address) and selected request properties. Traces,
+  // Issues and Logpush stay off for the same reason, and query strings are removed from any URL
+  // that is still recorded. Neuron's own log lines carry only an error name.
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": { "enabled": true, "invocation_logs": false },
+    "traces": { "enabled": false },
+    "issues": { "enabled": false },
+  },
+  "logpush": false,
   // Neuron's metrics, one Analytics Engine data point per answered request (src/metrics.ts gives
   // the mapping). The dataset is made on its first write; without this binding the Worker still
   // serves, and records no metrics. Give each deployment its own dataset name: no field tells two
