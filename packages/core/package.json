@@ -1,0 +1,19 @@
+{
+  "name": "@cerebryte-neuron/core",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "development": "./src/index.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@hono/zod-openapi": "^1.6.5",
+    "hono": "^4.0.0",
+    "zod": "^4.6.7"
+  }
+}

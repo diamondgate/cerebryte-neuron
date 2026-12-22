@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "emitDeclarationOnly": true,
+    "outDir": "dist",
+    "types": ["@cloudflare/vitest-pool-workers/types"]
+  },
+  "include": ["worker-configuration.d.ts", "src", "test", "vitest.config.ts"],
+  "references": [{ "path": "../../packages/core" }]
+}
