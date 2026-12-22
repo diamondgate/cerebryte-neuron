@@ -1,5 +1,8 @@
 // Fixtures for the signed-object tests, written independently of the parser: an encoder for objects
-// with any header. Excluded from the build.
+// with any header, a throwaway composite signer, a manual clock and an in-memory replay store with
+// the engine's semantics. Excluded from the build; keys are generated per run and never leave it.
+import { messageRepresentative } from '../crypto/composite.js';
+import type { ReplayKey, ReplayStore, VerifierClock } from './signed-object-verifier.js';
 
 export type Reference =
   | { kind: 'roster-key'; id: string | ArrayLike<number> }
@@ -148,4 +151,113 @@ export async function unsignedObject(fields: HeaderFields, body = new Uint8Array
     section,
     fields.signerList.map((label) => ({ label, signature: [0x5a] })),
   );
+}
+
+// TypeScript's lib lacks WebCrypto's ML-DSA, so the fixtures describe the calls they make.
+interface MlDsaSubtle {
+  generateKey(
+    algorithm: { name: 'ML-DSA-65' },
+    extractable: true,
+    keyUsages: ['sign', 'verify'],
+  ): Promise<CryptoKeyPair>;
+  exportKey(format: 'raw-public', key: CryptoKey): Promise<ArrayBuffer>;
+  sign(
+    algorithm: { name: 'ML-DSA-65'; context: BufferSource },
+    key: CryptoKey,
+    data: BufferSource,
+  ): Promise<ArrayBuffer>;
+}
+const subtle = globalThis.crypto.subtle as MlDsaSubtle & SubtleCrypto;
+const LABEL = new TextEncoder().encode('COMPSIG-MLDSA65-ECDSA-P256-SHA512');
+
+function derInteger(raw: Uint8Array): number[] {
+  let content = Array.from(raw);
+  while (content.length > 1 && content[0] === 0) content = content.slice(1);
+  if ((content[0] ?? 0) & 0x80) content = [0, ...content];
+  return [0x02, content.length, ...content];
+}
+
+export interface CompositeKey {
+  publicKey: Uint8Array;
+  sign(message: Uint8Array<ArrayBuffer>, context: string): Promise<Uint8Array>;
+}
+
+/** A throwaway RFC 10073 MLDSA65-ECDSA-P256-SHA512 key pair. */
+export async function compositeKey(): Promise<CompositeKey> {
+  const mldsa = await subtle.generateKey({ name: 'ML-DSA-65' }, true, ['sign', 'verify']);
+  const ecdsa = await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+    'sign',
+    'verify',
+  ]);
+  return {
+    publicKey: concat(
+      new Uint8Array(await subtle.exportKey('raw-public', mldsa.publicKey)),
+      new Uint8Array(await subtle.exportKey('raw', ecdsa.publicKey)),
+    ),
+    async sign(message, context) {
+      const representative = await messageRepresentative(message, text(context));
+      const mldsaHalf = await subtle.sign(
+        { name: 'ML-DSA-65', context: LABEL },
+        mldsa.privateKey,
+        representative,
+      );
+      const raw = new Uint8Array(
+        await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, ecdsa.privateKey, representative),
+      );
+      const integers = [...derInteger(raw.subarray(0, 32)), ...derInteger(raw.subarray(32))];
+      return concat(new Uint8Array(mldsaHalf), [0x30, integers.length], integers);
+    },
+  };
+}
+
+/** Signs the header's slots in order; `keys[i]` signs slot i. */
+export async function signedObject(
+  fields: HeaderFields,
+  keys: CompositeKey[],
+  body = new TextEncoder().encode('{"job":"build"}'),
+) {
+  const header = encodeHeader(fields);
+  const section = concat(random(32), body);
+  const digest = await sha256(section);
+  const message = concat(header, digest);
+  const context = `cerebryte/v${fields.major}/object/${new TextDecoder().decode(text(fields.objectType))}`;
+  const slots: Slot[] = [];
+  for (const [index, label] of fields.signerList.entries()) {
+    const key = keys[index];
+    if (!key) throw new Error(`no key for slot ${index}`);
+    slots.push({ label, signature: await key.sign(message, context) });
+  }
+  return frame(header, digest, section, slots);
+}
+
+export class ManualClock implements VerifierClock {
+  milliseconds: number;
+
+  constructor(seconds: bigint | number) {
+    this.milliseconds = Number(seconds) * 1000;
+  }
+
+  now(): number {
+    return this.milliseconds;
+  }
+}
+
+/** The engine's InMemoryReplayStore: held through retainUntil; pruned 120 s after it lapses. */
+export class MemoryReplayStore implements ReplayStore {
+  readonly entries = new Map<ReplayKey, bigint>();
+
+  async contains(key: ReplayKey, now: bigint): Promise<boolean> {
+    const held = this.entries.get(key);
+    return held !== undefined && now <= held;
+  }
+
+  async insert(key: ReplayKey, retainUntil: bigint, now: bigint): Promise<boolean> {
+    for (const [entry, held] of this.entries) {
+      if (held < now - 120n) this.entries.delete(entry);
+    }
+    const held = this.entries.get(key);
+    if (held !== undefined && now <= held) return false;
+    this.entries.set(key, retainUntil);
+    return true;
+  }
 }

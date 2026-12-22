@@ -199,6 +199,20 @@ export function sameSignerReference(a: SignerReference, b: SignerReference): boo
   }
 }
 
+/** The reference's wire encoding: a stable, self-delimiting storage key. */
+export function encodeSignerReference(reference: SignerReference): Uint8Array<ArrayBuffer> {
+  switch (reference.kind) {
+    case 'roster-key': {
+      const id = Uint8Array.from(reference.id, (c) => c.charCodeAt(0));
+      return concat([SIGNER_KINDS.rosterKey, id.length], id);
+    }
+    case 'session-certificate':
+      return concat([SIGNER_KINDS.sessionCertificate], reference.certificateHash);
+    case 'development-key':
+      return Uint8Array.of(SIGNER_KINDS.developmentKey);
+  }
+}
+
 /** 1 to 255 bytes, each printable ASCII 0x21-0x7E. Checked on raw bytes, before any decoding. */
 export function isToken(bytes: Uint8Array): boolean {
   return (
