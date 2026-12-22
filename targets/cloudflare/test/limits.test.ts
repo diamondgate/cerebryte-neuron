@@ -2,9 +2,15 @@
 // keys each as core does, and a limit with no binding refuses nothing. Miniflare counts each
 // binding exactly, in windows aligned to the clock, so each test that spends an allowance first
 // waits out a window about to end.
-import { allowAll, STARTING_RATE_LIMITS } from '@cerebryte-neuron/core';
+import {
+  allowAll,
+  createApp,
+  parseConfig,
+  RATE_LIMIT_TIMEOUT_MS,
+  STARTING_RATE_LIMITS,
+} from '@cerebryte-neuron/core';
 import { env, exports } from 'cloudflare:workers';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import vector from '../../../spec/engine/session.json' with { type: 'json' };
 import { bindingLimiter } from '../src/limits.js';
 
@@ -48,6 +54,11 @@ async function expectRateLimited(res: Response) {
   expect(await res.text()).toBe(JSON.stringify({ reason: 'rate_limited' }));
 }
 
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
 describe('bindingLimiter', () => {
   it('refuses nothing when the deployment binds no limit', () => {
     expect(bindingLimiter(undefined)).toBe(allowAll);
@@ -69,6 +80,24 @@ describe('bindingLimiter', () => {
   it('passes a failing binding on, for the edge to let through', async () => {
     const failing: RateLimit = { limit: () => Promise.reject(new TypeError('down')) };
     await expect(bindingLimiter(failing).take('a')).rejects.toThrow(TypeError);
+  });
+
+  it('lets a request through once a binding has not answered in time', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const silent = bindingLimiter({ limit: () => new Promise<RateLimitOutcome>(() => undefined) });
+    const app = createApp(parseConfig(JSON.stringify({ fleets: [{ id: FLEET }] })), undefined, {
+      limits: { address: silent, addressSignIn: allowAll, fleetSignIn: allowAll },
+      clientAddress: (c) => c.req.header('cf-connecting-ip'),
+    });
+    const answer = app.request(
+      new Request(`https://neuron.test/v1/fleets/${FLEET}/sessions/responder`, {
+        headers: { 'cf-connecting-ip': '192.0.2.50' },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(RATE_LIMIT_TIMEOUT_MS);
+    expect((await answer).status).toBe(503);
+    expect(log.mock.calls).toStrictEqual([['neuron_rate_limit_error', 'Timeout']]);
   });
 });
 

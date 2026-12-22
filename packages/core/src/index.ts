@@ -3,7 +3,12 @@ export type { EdgeOptions } from './app.js';
 export { ConfigError, FLEET_ID_PATTERN, MAXIMUM_FLEETS, parseConfig } from './config.js';
 export type { FleetConfig, NeuronConfig } from './config.js';
 export { CompositeSignatureError, verifyCompositeSignature } from './crypto/composite.js';
-export { allowAll, STARTING_MAXIMUM_KEYS, STARTING_RATE_LIMITS } from './limits/limiter.js';
+export {
+  allowAll,
+  RATE_LIMIT_TIMEOUT_MS,
+  STARTING_MAXIMUM_KEYS,
+  STARTING_RATE_LIMITS,
+} from './limits/limiter.js';
 export type { RateLimiter, RateLimits } from './limits/limiter.js';
 export { tokenBucket } from './limits/token-bucket.js';
 export type { TokenBucketOptions } from './limits/token-bucket.js';

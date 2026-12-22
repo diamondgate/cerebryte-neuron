@@ -4,7 +4,12 @@ import vector from '../../../spec/engine/session.json' with { type: 'json' };
 import signedObjects from '../../../spec/engine/signed-object.json' with { type: 'json' };
 import { createApp } from './app.js';
 import { parseConfig } from './config.js';
-import { noLimits, type RateLimiter, type RateLimits } from './limits/limiter.js';
+import {
+  noLimits,
+  RATE_LIMIT_TIMEOUT_MS,
+  type RateLimiter,
+  type RateLimits,
+} from './limits/limiter.js';
 import { tokenBucket } from './limits/token-bucket.js';
 import { encodeJsonMetrics, encodePrometheusText } from './metrics/encoders.js';
 import { neuronCatalogue } from './metrics/catalogue.js';
@@ -121,6 +126,7 @@ async function expectProblem(res: Response, status: number, reason: string) {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe('createApp', () => {
@@ -1415,6 +1421,31 @@ describe("the edge's rate limits", () => {
           reason: 'not_found',
           bodyBytes: 0,
           limitErrors: 1,
+        },
+      ]);
+    });
+
+    it('lets a hello through once its limiters have not answered in time, counting each', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const silent: RateLimiter = { take: () => new Promise<boolean>(() => undefined) };
+      const records: unknown[] = [];
+      const sink: MetricsSink = {
+        increment: () => undefined,
+        observe: () => undefined,
+        request: ({ seconds: _, ...answered }) => records.push(answered),
+      };
+      const app = limitedApp({ address: silent, addressSignIn: silent, fleetSignIn: silent }, sink);
+      const answer = app.request(helloFrom(ADDRESS));
+      await vi.advanceTimersByTimeAsync(3 * RATE_LIMIT_TIMEOUT_MS);
+      await expectProblem(await answer, 503, 'fleet_link_down');
+      expect(records).toStrictEqual([
+        {
+          operation: 'hello',
+          status: '503',
+          reason: 'fleet_link_down',
+          bodyBytes: helloBody.length,
+          limitErrors: 3,
         },
       ]);
     });

@@ -6,9 +6,9 @@
 //
 // The limits resist abuse; they are never authority. Admission and the fleet's verifiers decide
 // control, so a limit that lets too much through costs capacity, never control. That is why a
-// limiter that fails lets the request through: failing closed would let one broken limiter refuse
-// every caller, turning a fault into an outage. Each failure is counted, and the first is logged
-// by its error's name alone.
+// limiter that fails, or does not answer in time, lets the request through: failing closed would
+// let one broken limiter refuse every caller, turning a fault into an outage. Each failure is
+// counted, and the first is logged by its error's name alone.
 import { errorName } from '../error-name.js';
 
 /** One limit, on whatever its caller keys it by. */
@@ -40,6 +40,9 @@ export const STARTING_RATE_LIMITS = {
 /** The most keys an in-memory limit holds at once, to start with. */
 export const STARTING_MAXIMUM_KEYS = 65_536;
 
+/** How long a limiter has to answer before the edge takes it as failed and lets the request on. */
+export const RATE_LIMIT_TIMEOUT_MS = 250;
+
 /** A limiter that refuses nothing, for a deployment that sets no limit. */
 export const allowAll: RateLimiter = { take: async () => true };
 
@@ -56,11 +59,14 @@ export type LimitOutcome = 'allowed' | 'refused' | 'failed';
 /** A limiter that cannot fail its caller. */
 export type GuardedLimiter = (key: string) => Promise<LimitOutcome>;
 
+/** What a take that did not answer in time is taken as. */
+const timedOut = Symbol('timed out');
+
 /**
- * `limits`, each made unable to fail its caller: a take that throws, rejects or answers anything
- * but a boolean is `failed`, and the edge lets that request through. The first failure is logged
- * by its error's name alone, since its message could carry the key; later ones are not, so a
- * broken limiter cannot flood the logs.
+ * `limits`, each made unable to fail its caller: a take that throws, rejects, answers anything but
+ * a boolean, or does not answer within RATE_LIMIT_TIMEOUT_MS is `failed`, and the edge lets that
+ * request through. The first failure is logged by its error's name alone, or `Timeout`, since its
+ * message could carry the key; later ones are not, so a broken limiter cannot flood the logs.
  */
 export function guardedLimits(limits: RateLimits): Record<keyof RateLimits, GuardedLimiter> {
   let logged = false;
@@ -74,12 +80,21 @@ export function guardedLimits(limits: RateLimits): Record<keyof RateLimits, Guar
   const guard =
     (limiter: RateLimiter): GuardedLimiter =>
     async (key) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       let allowed: unknown;
       try {
-        allowed = await limiter.take(key);
+        allowed = await Promise.race([
+          (async () => limiter.take(key))(),
+          new Promise<typeof timedOut>((resolve) => {
+            timer = setTimeout(() => resolve(timedOut), RATE_LIMIT_TIMEOUT_MS);
+          }),
+        ]);
       } catch (error) {
         return fail(errorName(error));
+      } finally {
+        clearTimeout(timer);
       }
+      if (allowed === timedOut) return fail('Timeout');
       if (typeof allowed !== 'boolean') return fail(errorName(allowed));
       return allowed ? 'allowed' : 'refused';
     };
