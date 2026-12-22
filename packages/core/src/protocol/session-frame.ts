@@ -44,8 +44,11 @@ const BUCKET_LENGTH = 1024;
 const TAG_LENGTH = 16;
 /** 4 MiB: 4096 buckets. */
 const MAXIMUM_PLAINTEXT_LENGTH = 4 << 20;
-/** The engine's Frame.maximumCount: a finish holding the largest plaintext, 4 195 471 bytes. */
-const MAXIMUM_FRAME_LENGTH =
+/**
+ * The engine's Frame.maximumCount: a finish holding the largest plaintext, 4 195 471 bytes.
+ * Exported within the package only; others ask exceedsMaximumFrameLength.
+ */
+export const MAXIMUM_FRAME_LENGTH =
   HEADER_LENGTH + 4 + ENCAPSULATION_LENGTH + 4 + MAXIMUM_PLAINTEXT_LENGTH + TAG_LENGTH;
 const TYPES: Readonly<Record<number, SessionFrameType>> = {
   1: 'finish',
@@ -65,7 +68,27 @@ const malformed = () => new SessionFrameError('malformed_frame');
 export function parseSessionFrame(data: Uint8Array): SessionFrame {
   // No frame is longer, so an oversized input is refused before it is copied.
   if (data instanceof Uint8Array && data.length > MAXIMUM_FRAME_LENGTH) throw malformed();
-  const reader = new Reader(copyBytes(data, 'session frame'), malformed);
+  return parseFrame(copyBytes(data, 'session frame'));
+}
+
+/**
+ * As parseSessionFrame, but reads `data` in place instead of copying it first, for a transport
+ * that holds the only reference to a buffer it filled itself; up to a frame's largest size, a copy
+ * would double what one request holds. The fields returned are still copies. Memory another thread
+ * can change is a TypeError. Not exported from the package.
+ */
+export function parseOwnedSessionFrame(data: Uint8Array): SessionFrame {
+  if (!(data instanceof Uint8Array)) throw new TypeError('session frame is not a Uint8Array');
+  if (typeof SharedArrayBuffer !== 'undefined' && data.buffer instanceof SharedArrayBuffer) {
+    throw new TypeError('session frame is in shared memory');
+  }
+  if (data.length > MAXIMUM_FRAME_LENGTH) throw malformed();
+  return parseFrame(data);
+}
+
+/** Every field it returns is a copy, so `data` may be the caller's own buffer. */
+function parseFrame(data: Uint8Array): SessionFrame {
+  const reader = new Reader(data, malformed);
   const header = reader.bytes(HEADER_LENGTH);
   const fields = new Reader(header, malformed);
   if (fields.u16() !== VERSION) throw malformed();

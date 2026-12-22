@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import vector from '../../../../spec/engine/session.json' with { type: 'json' };
 import {
   exceedsMaximumFrameLength,
+  parseOwnedSessionFrame,
   parseSessionFrame,
   SessionFrameError,
   sessionIdFromHelloHash,
@@ -277,6 +278,77 @@ describe('parseSessionFrame', () => {
       undefined,
     ]) {
       expect(() => parseSessionFrame(other as unknown as Uint8Array)).toThrow(TypeError);
+    }
+  });
+});
+
+describe('parseOwnedSessionFrame', () => {
+  const names = [...malformedNames, ...parsedNames];
+  const outcome = (parse: (data: Uint8Array) => unknown, data: Uint8Array) => {
+    try {
+      return parse(data);
+    } catch (error) {
+      if (error instanceof SessionFrameError) return error.reason;
+      throw error;
+    }
+  };
+
+  it.each(names)('reads the vector frame %s as parseSessionFrame does', (name) => {
+    expect(outcome(parseOwnedSessionFrame, object(name))).toStrictEqual(
+      outcome(parseSessionFrame, object(name)),
+    );
+  });
+
+  it('reads the largest frame, and refuses one byte more', () => {
+    const largest = finishFrame({ ciphertextLength: 4096 * BUCKET + TAG });
+    expect(parseOwnedSessionFrame(largest).type).toBe('finish');
+    expect(() => parseOwnedSessionFrame(join(largest, [0]))).toThrow(SessionFrameError);
+  });
+
+  it('returns copies of the header and session id, not views of its input', () => {
+    const input = encodeFrame();
+    const frame = parseOwnedSessionFrame(input);
+    expect(frame.header.buffer).not.toBe(input.buffer);
+    expect(frame.sessionId.buffer).not.toBe(input.buffer);
+    expect(frame.sessionId.buffer).not.toBe(frame.header.buffer);
+    input.fill(0);
+    expect(frame.sessionId).toStrictEqual(SESSION);
+    expect(frame.header).toStrictEqual(encodeFrame().subarray(0, 23));
+  });
+
+  it('reads its input in place, where parseSessionFrame copies it', () => {
+    const largest = finishFrame({ ciphertextLength: 4096 * BUCKET + TAG });
+    const copies = (parse: (data: Uint8Array) => unknown) => {
+      const sizes: number[] = [];
+      const Real = Uint8Array;
+      vi.stubGlobal(
+        'Uint8Array',
+        new Proxy(Real, {
+          construct(target, args, newTarget) {
+            const array = Reflect.construct(target, args, newTarget) as Uint8Array;
+            if (array.length >= 1 << 20) sizes.push(array.length);
+            return array;
+          },
+        }),
+      );
+      try {
+        parse(largest);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+      return sizes;
+    };
+    expect(copies(parseSessionFrame)).toStrictEqual([largest.length]);
+    expect(copies(parseOwnedSessionFrame)).toStrictEqual([]);
+  });
+
+  it('refuses shared memory, and anything but a Uint8Array', () => {
+    const data = encodeFrame();
+    const shared = new Uint8Array(new SharedArrayBuffer(data.length));
+    shared.set(data);
+    expect(() => parseOwnedSessionFrame(shared)).toThrow(TypeError);
+    for (const other of [data.buffer, Array.from(data), new Uint16Array(data), undefined]) {
+      expect(() => parseOwnedSessionFrame(other as unknown as Uint8Array)).toThrow(TypeError);
     }
   });
 });
