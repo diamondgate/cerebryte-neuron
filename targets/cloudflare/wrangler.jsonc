@@ -13,7 +13,8 @@
   // client's IP address. A failure of the edge itself is counted by its error's class in the
   // metrics instead, and Analytics Engine keeps only what src/metrics.ts writes. `wrangler tail`
   // still streams live events, unstored, for debugging; Neuron's own lines in them carry only an
-  // error name. Query strings stay redacted should any of these come on.
+  // error name. Query strings stay redacted should any of these come on. This covers the Worker
+  // only: the zone a deployment serves on keeps its own analytics and logs, set apart from here.
   "observability": {
     "enabled": false,
     "redact_query_string": true,
