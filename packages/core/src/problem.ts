@@ -28,6 +28,10 @@ export const edgeProblems = {
     400,
     'The body is not a session frame (the engine\'s docs/spec/session.md, "Frames").',
   ],
+  rate_limited: [
+    429,
+    'Too many requests from this address or, for a hello, too many hellos from it or to this fleet; `Retry-After` says when to try again.',
+  ],
   fleet_link_down: [503, 'The fleet is not connected to Neuron: a hint, never authenticated.'],
   internal_error: [500, 'Neuron failed to answer.'],
 } as const satisfies Record<string, readonly [number, string]>;
@@ -37,12 +41,22 @@ export type EdgeReason = keyof typeof edgeProblems;
 /** As the engine's own 503s: seconds a client waits before trying again. */
 export const RETRY_AFTER_SECONDS = 5;
 
-/** The refusal for `reason`, with `Allow` on a 405 and `Retry-After` on a 503. */
+/** Seconds a client over its allowance waits before trying again. */
+export const RATE_LIMITED_RETRY_AFTER_SECONDS = 10;
+
+/** Seconds to wait, for a status that says when to try again. */
+const retryAfter: Partial<Record<number, number>> = {
+  429: RATE_LIMITED_RETRY_AFTER_SECONDS,
+  503: RETRY_AFTER_SECONDS,
+};
+
+/** The refusal for `reason`, with `Allow` on a 405 and `Retry-After` on a 429 or a 503. */
 export function problem(reason: EdgeReason, allow?: string): Response {
   const [status] = edgeProblems[reason];
   const headers = new Headers({ 'content-type': 'application/json' });
   if (status === 405 && allow) headers.set('allow', allow);
-  if (status === 503) headers.set('retry-after', String(RETRY_AFTER_SECONDS));
+  const seconds = retryAfter[status];
+  if (seconds !== undefined) headers.set('retry-after', String(seconds));
   return new Response(JSON.stringify({ reason }), { status, headers });
 }
 
@@ -58,7 +72,9 @@ export function problemResponses(reasons: readonly EdgeReason[]) {
       status,
       {
         description: codes.map((code) => `\`${code}\`: ${edgeProblems[code][1]}`).join('\n\n'),
-        ...(status === 503 ? { headers: { 'Retry-After': retryAfterHeader } } : {}),
+        ...(retryAfter[status] === undefined
+          ? {}
+          : { headers: { 'Retry-After': retryAfterHeader } }),
         content: {
           'application/json': {
             schema: z.object({ reason: z.enum(codes as [EdgeReason, ...EdgeReason[]]) }),

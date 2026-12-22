@@ -10,7 +10,7 @@ import { defineFamily } from './family.js';
  * What the edge was asked: one of the paths it serves, or `not_found` for any other. A path that
  * names a fleet this Neuron does not serve is `not_found` too, exactly as an unknown path, never
  * the operation its path spells: the metrics must not tell the two apart, since the edge's answer
- * does not.
+ * does not. So is a request its address's limit refused, since that comes before the fleet check.
  */
 export const edgeOperations = [
   'health',
@@ -104,6 +104,13 @@ export const edgeInternalErrorsTotal = defineFamily(
   { labels: { operation: edgeOperations, error: errorClasses } },
 );
 
+export const edgeLimitErrorsTotal = defineFamily(
+  'edge_limit_errors_total',
+  'counter',
+  'Rate limit checks that failed and let the request through, by operation.',
+  { labels: { operation: edgeOperations } },
+);
+
 /**
  * One answered request, as the edge's families count it, for a sink that keeps a record per
  * request rather than per sample. Every value is from the families' closed sets.
@@ -119,6 +126,8 @@ export interface AnsweredRequest {
   readonly bodyBytes: number;
   /** What failed, when the edge itself did and answered 500 internal_error; absent otherwise. */
   readonly error?: ErrorClass;
+  /** How many of its rate limit checks failed and let it through; absent when none did. */
+  readonly limitErrors?: number;
 }
 
 /** Neuron's catalogue, besides the registry's own bookkeeping families. */
@@ -128,4 +137,5 @@ export const neuronCatalogue = [
   edgeRequestSeconds,
   edgeBodyBytesTotal,
   edgeInternalErrorsTotal,
+  edgeLimitErrorsTotal,
 ] as const;

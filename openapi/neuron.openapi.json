@@ -3,7 +3,7 @@
   "info": {
     "title": "Cerebryte Neuron",
     "version": "0.0.0",
-    "description": "Neuron relays a fleet's sessions between its clients and its coordinator, and sees ciphertext and routing metadata only. Every refusal is a JSON `Problem` whose `reason` is a stable code, as the engine's.\n\nAny path not listed here, and any path naming a fleet this Neuron does not serve, is answered 404 `not_found`, identically. A listed path asked with another method is answered 405 `method_not_allowed`, with `Allow`. A failure of Neuron itself is answered 500 `internal_error`."
+    "description": "Neuron relays a fleet's sessions between its clients and its coordinator, and sees ciphertext and routing metadata only. Every refusal is a JSON `Problem` whose `reason` is a stable code, as the engine's.\n\nAny path not listed here, and any path naming a fleet this Neuron does not serve, is answered 404 `not_found`, identically. A listed path asked with another method is answered 405 `method_not_allowed`, with `Allow`. A failure of Neuron itself is answered 500 `internal_error`.\n\nEvery path but `/health` and `/openapi.json`, listed or not, may be answered 429 `rate_limited`, with `Retry-After`, before anything else is checked, when its address has made too many requests; a hello also when its address or its fleet has sent too many hellos."
   },
   "components": {
     "schemas": {},
@@ -62,6 +62,32 @@
                     "reason": {
                       "type": "string",
                       "enum": ["not_found"]
+                    }
+                  },
+                  "required": ["reason"]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`: Too many requests from this address or, for a hello, too many hellos from it or to this fleet; `Retry-After` says when to try again.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": ["rate_limited"]
                     }
                   },
                   "required": ["reason"]
@@ -221,6 +247,32 @@
               }
             }
           },
+          "429": {
+            "description": "`rate_limited`: Too many requests from this address or, for a hello, too many hellos from it or to this fleet; `Retry-After` says when to try again.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": ["rate_limited"]
+                    }
+                  },
+                  "required": ["reason"]
+                }
+              }
+            }
+          },
           "503": {
             "description": "`fleet_link_down`: The fleet is not connected to Neuron: a hint, never authenticated.",
             "headers": {
@@ -342,6 +394,32 @@
                     "reason": {
                       "type": "string",
                       "enum": ["unsupported_media_type"]
+                    }
+                  },
+                  "required": ["reason"]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`: Too many requests from this address or, for a hello, too many hellos from it or to this fleet; `Retry-After` says when to try again.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": ["rate_limited"]
                     }
                   },
                   "required": ["reason"]

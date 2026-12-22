@@ -28,6 +28,31 @@
   // serves, and records no metrics. Give each deployment its own dataset name: no field tells two
   // deployments that share a dataset apart, so their counts would be summed.
   "analytics_engine_datasets": [{ "binding": "NEURON_METRICS", "dataset": "neuron_metrics" }],
+  // The edge's rate limits, at core's starting values (STARTING_RATE_LIMITS): every request but
+  // /health and /openapi.json, 120 a minute per client address, an IPv6 address by its /64; and
+  // each hello, 10 a minute per address and 120 a minute per fleet. Cloudflare counts each limit
+  // apart in each of its locations, and its counts are eventually consistent, so every limit is
+  // approximate and applies per location, never worldwide. Without a binding, its limit lets
+  // everything through. Each namespace_id is a placeholder: give each deployment its own, unique
+  // in its account, since bindings that share a namespace_id share their counters, across Workers
+  // too.
+  "ratelimits": [
+    {
+      "name": "NEURON_LIMIT_ADDRESS",
+      "namespace_id": "1001",
+      "simple": { "limit": 120, "period": 60 },
+    },
+    {
+      "name": "NEURON_LIMIT_ADDRESS_SIGN_IN",
+      "namespace_id": "1002",
+      "simple": { "limit": 10, "period": 60 },
+    },
+    {
+      "name": "NEURON_LIMIT_FLEET_SIGN_IN",
+      "namespace_id": "1003",
+      "simple": { "limit": 120, "period": 60 },
+    },
+  ],
   "vars": {
     // The fleets this Neuron serves, as JSON: {"fleets":[{"id":"<fleet UUID, lowercase>"}]}. Empty
     // here; each deployment lists its own. Every value is public.
