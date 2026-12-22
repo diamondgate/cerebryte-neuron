@@ -61,10 +61,7 @@ export async function verifyCompositeSignature(
   const msg = new Uint8Array(message);
   const subtle = globalThis.crypto.subtle as SubtleCrypto & ModernSubtleCrypto;
 
-  if (
-    key.length !== MLDSA_PUBLIC_KEY_LENGTH + ECDSA_PUBLIC_KEY_LENGTH ||
-    key[MLDSA_PUBLIC_KEY_LENGTH] !== 0x04
-  ) {
+  if (!hasCompositePublicKeyShape(key)) {
     throw new CompositeSignatureError('malformed_public_key');
   }
   let mldsaKey: CryptoKey;
@@ -110,6 +107,17 @@ export async function verifyCompositeSignature(
       ecdsaSignature,
       representative,
     ))
+  );
+}
+
+/**
+ * Whether `key` is shaped as a composite public key: an ML-DSA-65 key, then an uncompressed P-256
+ * point. Whether each half imports (the point is on the curve, say) is left to verification.
+ */
+export function hasCompositePublicKeyShape(key: Uint8Array): boolean {
+  return (
+    key.length === MLDSA_PUBLIC_KEY_LENGTH + ECDSA_PUBLIC_KEY_LENGTH &&
+    key[MLDSA_PUBLIC_KEY_LENGTH] === 0x04
   );
 }
 
