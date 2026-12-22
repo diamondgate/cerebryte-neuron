@@ -1,0 +1,12 @@
+# Local secrets for `wrangler dev`: copy this file to .dev.vars, which git ignores, and fill it in.
+# Never commit a real value, here or anywhere.
+#
+# NEURON_OPERATOR_TOKEN guards the read-only operator status at /v1/operator/status. Leave the line
+# out to answer no one there. A token is at least 43 base64url characters, or 64 hex digits; make
+# one with either of:
+#
+#   openssl rand -hex 32
+#   node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
+#
+# The placeholder below is not a valid token: the Worker refuses to start until it is replaced.
+NEURON_OPERATOR_TOKEN=<generated token>

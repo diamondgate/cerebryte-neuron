@@ -5,8 +5,8 @@
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
-    "types": "wrangler types",
-    "types:check": "wrangler types --check",
+    "types": "wrangler types --env-file /dev/null",
+    "types:check": "wrangler types --check --env-file /dev/null",
     "bundle:check": "wrangler deploy --dry-run --outdir dist/bundle"
   },
   "dependencies": {

@@ -19,6 +19,12 @@
 // status and reason, with the time taken and the body bytes read, and a failure of the edge itself
 // by its error's class. Counting never changes an answer, and a sink that fails loses only its
 // sample.
+//
+// The operator status (cerebryte-neuron#1, "Single-fleet or multi-fleet") answers only a request
+// that presents the operator token. Every other request to its path, by any method, is answered
+// and counted exactly as an unknown path, so that no one without the token can tell it is there;
+// only the address limit, which comes before every path, answers first. It is the edge's one
+// operator surface, and it only reads: the fleet allowlist is configuration, never an API.
 import { createRoute, OpenAPIHono, type RouteConfig, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import { errorName } from './error-name.js';
@@ -38,6 +44,7 @@ import {
   type ErrorClass,
 } from './metrics/catalogue.js';
 import { discardMetrics, guardedSink, type MetricsSink } from './metrics/sink.js';
+import { operatorCheck } from './operator.js';
 import { type EdgeReason, problem, problemResponses } from './problem.js';
 import { toHex } from './protocol/bytes.js';
 import {
@@ -46,7 +53,7 @@ import {
   SessionFrameError,
 } from './protocol/session-frame.js';
 import { parseSignedObject, SignedObjectRejection } from './protocol/signed-object.js';
-import { VERSION } from './version.js';
+import { ENGINE_COMMIT, VERSION } from './version.js';
 
 const SIGNED_OBJECT = 'application/vnd.cerebryte.signed-object';
 const SESSION_FRAME = 'application/vnd.cerebryte.session-frame';
@@ -150,6 +157,62 @@ const exchangeFrameRoute = createRoute({
   ]),
 });
 
+/**
+ * Whether the deployment binds a limit or a metrics sink; an unbound one limits or records
+ * nothing.
+ */
+const binding = z.enum(['bound', 'unbound']);
+export type Binding = z.infer<typeof binding>;
+
+const operatorStatus = z.object({
+  neuron: z.object({ version: z.string().openapi({ description: "Neuron's version." }) }),
+  engine: z.object({
+    commit: z
+      .string()
+      .regex(/^[0-9a-f]{40}$/)
+      .openapi({ description: 'The engine commit whose specification Neuron is built against.' }),
+  }),
+  fleets: z
+    .array(
+      z.object({
+        id: z.string().regex(FLEET_ID_PATTERN),
+        link: z.enum(['down']).openapi({
+          description:
+            "The fleet's coordinator link; always `down` until the link exists. More states will be added.",
+        }),
+      }),
+    )
+    .openapi({ description: 'Every fleet the allowlist lists, in its order.' }),
+  limits: z.object({ address: binding, addressSignIn: binding, fleetSignIn: binding }).openapi({
+    description: "Whether each of the edge's rate limits is bound; one unbound limits nothing.",
+  }),
+  metrics: binding.openapi({
+    description: 'Whether a metrics sink is bound; without one nothing is recorded.',
+  }),
+});
+
+const OPERATOR_STATUS_PATH = '/v1/operator/status';
+
+const operatorStatusRoute = createRoute({
+  method: 'get',
+  path: OPERATOR_STATUS_PATH,
+  operationId: 'getOperatorStatus',
+  summary: "Read the deployment's status",
+  description:
+    "For the operator of this Neuron, with its operator token. Says nothing of any request or client, and holds no counter: the metrics are kept by the deployment's metrics sink. Any request without the token, by any method, is answered 404 `not_found`, exactly as a path Neuron does not serve.",
+  security: [{ operatorToken: [] }],
+  responses: {
+    200: {
+      description: 'The status',
+      headers: {
+        'Cache-Control': { description: 'Always `no-store`.', schema: { type: 'string' } },
+      },
+      content: { 'application/json': { schema: operatorStatus } },
+    },
+    ...problemResponses(['rate_limited']),
+  },
+});
+
 const documentConfig = {
   openapi: '3.1.0',
   info: {
@@ -157,7 +220,7 @@ const documentConfig = {
     version: VERSION,
     description: [
       "Neuron relays a fleet's sessions between its clients and its coordinator, and sees ciphertext and routing metadata only. Every refusal is a JSON `Problem` whose `reason` is a stable code, as the engine's.",
-      'Any path not listed here, and any path naming a fleet this Neuron does not serve, is answered 404 `not_found`, identically. A listed path asked with another method is answered 405 `method_not_allowed`, with `Allow`. A failure of Neuron itself is answered 500 `internal_error`.',
+      'Any path not listed here, any path naming a fleet this Neuron does not serve, and the operator status asked without its token, is answered 404 `not_found`, identically. A listed path asked with another method is answered 405 `method_not_allowed`, with `Allow`, but for the operator status, which answers it as an unknown path. A failure of Neuron itself is answered 500 `internal_error`.',
       'Every path but `/health` and `/openapi.json`, listed or not, may be answered 429 `rate_limited`, with `Retry-After`, before anything else is checked, when its address has made too many requests; a hello also when its address or its fleet has sent too many hellos.',
     ].join('\n\n'),
   },
@@ -209,16 +272,42 @@ export interface EdgeOptions {
    * gives none for, or one that is not an address, and when it throws.
    */
   readonly clientAddress?: (c: Context) => string | undefined;
+  /** The operator status; when not given, its path answers no one. */
+  readonly operator?: OperatorOptions;
+}
+
+/** What the operator status needs from the target. */
+export interface OperatorOptions {
+  /**
+   * The operator token, from the deployment's secret store; undefined leaves the status answering
+   * no one. An invalid one throws ConfigError, so the deployment does not start.
+   */
+  readonly token: string | undefined;
+  /** Which of the edge's rate limits the deployment binds. */
+  readonly limits: Readonly<Record<keyof RateLimits, Binding>>;
+  /** Whether the deployment binds a metrics sink. */
+  readonly metrics: Binding;
 }
 
 /** The edge's API, recording its metrics through `metrics`. */
 export function createApp(
   config: NeuronConfig,
   metrics: MetricsSink = discardMetrics,
-  { limits = noLimits, clientAddress = () => undefined }: EdgeOptions = {},
+  { limits = noLimits, clientAddress = () => undefined, operator }: EdgeOptions = {},
 ) {
   const sink = guardedSink(metrics);
   const guarded = guardedLimits(limits);
+  const isOperator = operatorCheck(operator?.token);
+  // The status holds nothing of a request, so it is made once. There is no metrics endpoint here:
+  // on Cloudflare the metrics are in Analytics Engine, and the generic binary will serve them on
+  // its loopback listener, never on the edge.
+  const status = operator && {
+    neuron: { version: VERSION },
+    engine: { commit: ENGINE_COMMIT },
+    fleets: [...config.fleets.values()].map(({ id }) => ({ id, link: 'down' as const })),
+    limits: { ...operator.limits },
+    metrics: operator.metrics,
+  };
   // Routes on the path exactly as received, never percent-decoded, so each path has one spelling.
   const app = new OpenAPIHono<Edge>({ getPath: (request) => new URL(request.url).pathname });
   app.notFound((c) => refuse(c, 'not_found'));
@@ -280,6 +369,25 @@ export function createApp(
     app.openAPIRegistry.registerPath(route);
     app.on(route.method.toUpperCase(), routePath(route), handle);
   }
+  app.openAPIRegistry.registerComponent('securitySchemes', 'operatorToken', {
+    type: 'http',
+    scheme: 'bearer',
+    description:
+      "The deployment's operator token, from its secret store: 43 to 512 base64url characters, or 64 to 512 hex digits.",
+  });
+  app.openAPIRegistry.registerPath(operatorStatusRoute);
+  // Every method, so that a wrong one is answered as an unknown path rather than 405. HEAD is
+  // asked as GET, and answered without its body. The token is checked first, for every request,
+  // so a wrong method or a missing status takes as long as a wrong token.
+  app.all(OPERATOR_STATUS_PATH, async (c) => {
+    const authorized = await isOperator(c.req.raw.headers.get('authorization'));
+    const method = c.req.method;
+    if (!status || (method !== 'GET' && method !== 'HEAD') || !authorized) {
+      return refuse(c, 'not_found');
+    }
+    c.set('operation', 'operator_status');
+    return c.json(status, 200, { 'cache-control': 'no-store' });
+  });
   // A listed path asked with a method it does not take; after the routes, so it sees only those.
   for (const [path, method] of served) {
     app.all(path, (c) => refuse(c, 'method_not_allowed', method));

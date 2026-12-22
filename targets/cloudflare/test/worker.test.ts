@@ -1,6 +1,9 @@
-// The edge as the Worker serves it, inside workerd, with the session vectors' fleet listed.
+// The edge as the Worker serves it, inside workerd, with the session vectors' fleet listed and
+// vitest.config.ts's test-only operator token.
+import { ENGINE_COMMIT, VERSION } from '@cerebryte-neuron/core';
 import { env, exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
+import pin from '../../../spec/engine/PIN.json' with { type: 'json' };
 import vector from '../../../spec/engine/session.json' with { type: 'json' };
 
 const FLEET = vector.fleet_id.toLowerCase();
@@ -9,6 +12,8 @@ const MAXIMUM_FRAME = 4_195_471;
 const SIGNED_OBJECT = 'application/vnd.cerebryte.signed-object';
 const SESSION_FRAME = 'application/vnd.cerebryte.session-frame';
 const origin = 'https://neuron.test';
+/** The test-only operator token vitest.config.ts binds as the secret NEURON_OPERATOR_TOKEN. */
+const OPERATOR_TOKEN = 'TEST-ONLY-FAKE-OPERATOR-TOKEN-000000000000000000';
 
 const objects: Record<string, string> = vector.objects;
 const object = (name: string) => {
@@ -167,5 +172,45 @@ describe('worker', () => {
     const res = await post(`/v1/fleets/${FLEET}/sessions/frames`, SESSION_FRAME, stream);
     await expectProblem(res, 413, 'body_too_large');
     expect(counter.pulls).toBeLessThanOrEqual(Math.ceil(MAXIMUM_FRAME / chunk) + 2);
+  });
+
+  describe('the operator status', () => {
+    const status = (init?: RequestInit) => fetch('/v1/operator/status', init);
+    const withToken = (token: string) => ({ headers: { authorization: `Bearer ${token}` } });
+
+    it('reads its token from the secret NEURON_OPERATOR_TOKEN', () => {
+      const secrets: Env & { readonly NEURON_OPERATOR_TOKEN?: string } = env;
+      expect(secrets.NEURON_OPERATOR_TOKEN).toBe(OPERATOR_TOKEN);
+    });
+
+    it("answers the token with the Worker's fleets and bindings, uncached", async () => {
+      const res = await status(withToken(OPERATOR_TOKEN));
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect(await res.json()).toStrictEqual({
+        neuron: { version: VERSION },
+        engine: { commit: pin.commit },
+        fleets: [{ id: FLEET, link: 'down' }],
+        limits: { address: 'bound', addressSignIn: 'bound', fleetSignIn: 'bound' },
+        metrics: 'bound',
+      });
+      expect(ENGINE_COMMIT).toBe(pin.commit);
+    });
+
+    it('answers anything but the token exactly as an unknown path', async () => {
+      const expected = await snapshot(await fetch('/nope'));
+      expect(expected.status).toBe(404);
+      for (const init of [
+        undefined,
+        withToken(`${OPERATOR_TOKEN.slice(0, -1)}1`),
+        withToken(''),
+        { headers: { authorization: `Basic ${btoa(`operator:${OPERATOR_TOKEN}`)}` } },
+        { headers: { authorization: `Bearer ${'A'.repeat(10 * 1024)}` } },
+      ]) {
+        expect(await snapshot(await status(init))).toStrictEqual(expected);
+      }
+      const posted = await snapshot(await status({ method: 'POST', ...withToken(OPERATOR_TOKEN) }));
+      expect(posted).toStrictEqual(await snapshot(await fetch('/nope', { method: 'POST' })));
+    });
   });
 });
