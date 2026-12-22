@@ -1,18 +1,18 @@
 // The key a client's address is limited by. Where the address comes from is the target's: the
 // Cloudflare Worker reads the address Cloudflare saw, and the generic binary will take its
-// socket's.
-// The key goes to the address limits and nowhere else: never to a metric, a log or an answer.
+// socket's. The key goes to the address limits and nowhere else: never to a metric, a log or an
+// answer.
 
 /** The longest an address is as text: an IPv6 address ending in an IPv4 one. */
 const MAXIMUM_ADDRESS_LENGTH = 45;
 
 /**
- * The key for `address`, given as text: an IPv4 address as its dotted quad, and an IPv6 address as its /64, the
- * least a network is given, so a client cannot leave its allowance by moving within its own
- * network. An IPv4-mapped IPv6 address is keyed as its IPv4 address. Anything else, a list of
- * addresses, a zone or a value that is not text included, has no key: the edge then skips the address limits, rather than
- * share one allowance among every caller whose address it cannot read, which one such caller could
- * spend for all of them.
+ * The key for `address`, given as text: an IPv4 address as its dotted quad, and an IPv6 address
+ * as its /64, the least a network is given, so a client cannot leave its allowance by moving
+ * within its own network. An IPv4-mapped IPv6 address is keyed as its IPv4 address. Anything
+ * else, a list of addresses, a zone or a value that is not text included, has no key: the edge
+ * then skips the address limits, rather than share one allowance among every caller whose address
+ * it cannot read, which one such caller could spend for all of them.
  */
 export function clientAddressKey(address: unknown): string | undefined {
   if (typeof address !== 'string' || address.length > MAXIMUM_ADDRESS_LENGTH) return undefined;

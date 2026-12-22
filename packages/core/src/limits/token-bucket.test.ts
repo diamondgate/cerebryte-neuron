@@ -181,13 +181,13 @@ describe('tokenBucket', () => {
   });
 
   it('takes no longer per new key at its starting maximum than with a few keys', async () => {
-    /** The fastest of three runs of takes of new keys, once maxKeys is reached, per take. */
+    /** The fastest of five runs of takes of new keys, once maxKeys is reached, per take. */
     const perTake = async (maxKeys: number) => {
       const limiter = tokenBucket({ capacity: 3, refillPerSecond: 1, maxKeys, clock: () => 0 });
       let i = 0;
       for (; i < 2 * maxKeys; i++) await limiter.take(`key-${i}`);
       let fastest = Infinity;
-      for (let run = 0; run < 3; run++) {
+      for (let run = 0; run < 5; run++) {
         const started = performance.now();
         for (let j = 0; j < 20_000; j++, i++) await limiter.take(`key-${i}`);
         fastest = Math.min(fastest, (performance.now() - started) / 20_000);
@@ -195,8 +195,9 @@ describe('tokenBucket', () => {
       return fastest;
     };
     const few = await perTake(64);
-    // Searching for a key to forget made this some 30 times slower; a flat cost is about 1.2.
-    expect(await perTake(STARTING_MAXIMUM_KEYS)).toBeLessThan(5 * few);
+    // Searching for a key to forget made this some 30 times slower; a flat cost is about 1.2, and
+    // up to 3 on a busy machine. The bound leaves room for a shared CI runner.
+    expect(await perTake(STARTING_MAXIMUM_KEYS)).toBeLessThan(10 * few);
   });
 
   it('forgets a key once maxKeys others arrive after it, and it starts again full', async () => {
