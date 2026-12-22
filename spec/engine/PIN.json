@@ -5,6 +5,10 @@
     "rfc10073-mldsa65-ecdsa-p256-sha512.json": {
       "source": "Tests/CerebryteProtocolTests/Resources/rfc10073-mldsa65-ecdsa-p256-sha512.json",
       "sha256": "79c96a19790f476526fc74716fa829e4dcb8fd92cc6d5e3944df2c2343a2d712"
+    },
+    "signed-object.json": {
+      "source": "spec/vectors/signed-object.json",
+      "sha256": "f49f96e7977ebdde07241e12d3a9c4a528354ee32722b2a91eedaab390e3b007"
     }
   }
 }
