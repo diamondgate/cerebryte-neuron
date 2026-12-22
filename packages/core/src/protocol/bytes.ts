@@ -32,10 +32,8 @@ export class Reader {
 
   /** A copy of the next `count` bytes. */
   bytes(count: number): Uint8Array<ArrayBuffer> {
-    if (count > this.#bytes.length - this.#offset) throw this.#malformed();
-    const field = this.#bytes.slice(this.#offset, this.#offset + count);
-    this.#offset += count;
-    return field;
+    const start = this.#advance(count);
+    return this.#bytes.slice(start, this.#offset);
   }
 
   u8(): number {
@@ -44,6 +42,10 @@ export class Reader {
 
   u16(): number {
     return Number(this.#unsigned(2));
+  }
+
+  u32(): number {
+    return Number(this.#unsigned(4));
   }
 
   u64(): bigint {
@@ -56,7 +58,22 @@ export class Reader {
 
   /** u32 length, then the bytes. */
   long(): Uint8Array<ArrayBuffer> {
-    return this.bytes(Number(this.#unsigned(4)));
+    return this.bytes(this.u32());
+  }
+
+  /** u32 length, then the bytes, passed over without copying or reading them; returns the length. */
+  skipLong(): number {
+    const count = this.u32();
+    this.#advance(count);
+    return count;
+  }
+
+  /** Moves past the next `count` bytes, which must remain, and returns where they start. */
+  #advance(count: number): number {
+    if (count > this.#bytes.length - this.#offset) throw this.#malformed();
+    const start = this.#offset;
+    this.#offset += count;
+    return start;
   }
 
   #unsigned(size: number): bigint {
