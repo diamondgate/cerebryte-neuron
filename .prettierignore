@@ -4,3 +4,4 @@ dist
 .wrangler
 .claude
 .github
+spec/engine
