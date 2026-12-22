@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "outDir": "dist/test-types",
+    "tsBuildInfoFile": "dist/test-types/tsconfig.test.tsbuildinfo",
+    "types": ["@cloudflare/vitest-plugin/types"]
+  },
+  "include": ["worker-configuration.d.ts", "test", "vitest.config.ts"],
+  "references": [{ "path": "./tsconfig.json" }]
+}

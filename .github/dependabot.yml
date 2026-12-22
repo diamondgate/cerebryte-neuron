@@ -1,0 +1,26 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    # Let fresh releases settle before proposing them; security updates ignore this.
+    cooldown:
+      default-days: 7
+    groups:
+      # The Vitest plugin bundles its own miniflare; move it with wrangler.
+      cloudflare:
+        patterns:
+          - wrangler
+          - '@cloudflare/*'
+      hono:
+        patterns:
+          - hono
+          - '@hono/*'
+          - zod
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

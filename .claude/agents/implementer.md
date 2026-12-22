@@ -19,7 +19,7 @@ The envelope boundary or anything that inspects frame contents, signature verifi
 - Never read, log, hardcode or commit secrets. No new third-party dependency when the platform (Workers runtime, WebCrypto) or an existing one does the job; ask first.
 - No direct operational changes (KV, Durable Object storage, files, deployed Workers): only through audited APIs.
 - Neuron implements transport, not semantics: protocol changes belong in the engine repo (diamondgate/cerebryte), not here.
-- This repo is public: placeholders and 12-factor config only, nothing about a real deployment, no link to `cerebryte-ops`.
+- This repo is public: placeholders and 12-factor config only, nothing about a real deployment, no reference to any private repository, its issues or plans.
 - Use absolute paths, `git -C`, `npm --prefix`; do not chain `cd <dir> && ...`.
 - If other agents are working on the same repo, work in your own worktree.
 

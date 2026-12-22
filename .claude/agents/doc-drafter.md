@@ -25,7 +25,7 @@ Do not soften, extend or paraphrase these into weaker claims.
 
 ## Content split
 - This repo is public. Reference-deployment docs use placeholders (`<account-id>`, `relay.example.com`), never real Cloudflare account or zone IDs, hostnames, KV/DO namespace IDs, fleet ids, node names or secret values.
-- Anything about a real running deployment stays out of this repo, and nothing here links to `cerebryte-ops`.
+- Anything about a real running deployment stays out of this repo, and nothing here names or links to a private repository, its issues or plans.
 - Never write secret values anywhere.
 
 ## Boundaries

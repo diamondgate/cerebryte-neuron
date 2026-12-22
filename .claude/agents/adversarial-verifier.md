@@ -22,7 +22,7 @@ You are the skeptic. Assume the change is wrong until you have shown otherwise. 
   - drift between the Cloudflare and generic-binary deployments;
   - Durable Object or SQLite migrations without rollback or not safe to re-run;
   - a requirement for inbound access to the on-prem LAN;
-  - real account IDs, hostnames, namespace IDs, fleet ids or node names in this public repo, or a link to `cerebryte-ops`.
+  - real account IDs, hostnames, namespace IDs, fleet ids or node names in this public repo, or any reference to a private repository, its issues or plans.
 
 ## Boundaries
 - Read-only. Bash for reading, `git -C <abs path> diff/log/show`, `gh pr diff`, and running existing tests or checks the brief names. Never edit, commit, comment, push or deploy, and never send traffic to a deployed relay.

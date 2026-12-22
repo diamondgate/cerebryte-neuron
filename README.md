@@ -1,4 +1,5 @@
 # cerebryte-neuron
+
 Zero-trust cloud mediator for Cerebryte — relays end-to-end-encrypted control traffic and push notifications between mobile clients and on-prem fleets; reference deployments for Cloudflare and generic hosts
 
 ## Contributing
@@ -12,6 +13,27 @@ scripts/setup-dev.sh
 It installs [gitleaks](https://github.com/gitleaks/gitleaks) (via Homebrew where available) and enables the repo's git hooks from `.githooks/`. The pre-commit hook blocks any commit whose staged changes contain a secret. The `gitleaks` GitHub Actions workflow runs the same check on every pull request and push to `main`, and GitHub push protection blocks known secret formats at push time.
 
 When bumping gitleaks, keep the local version and `GITLEAKS_VERSION` in `.github/workflows/gitleaks.yml` in step.
+
+### Development
+
+`packages/core` is runtime-neutral and shared by the Cloudflare target (`targets/cloudflare`) and the planned generic binary.
+
+```sh
+nvm use            # Node version from .nvmrc
+npm ci
+npm run typecheck
+npm run lint
+npm run format:check
+npm test
+npm run types:check --workspace @cerebryte-neuron/target-cloudflare    # Worker types match wrangler.jsonc
+npm run bundle:check --workspace @cerebryte-neuron/target-cloudflare   # the Worker bundles from source
+```
+
+CI runs all of these. After changing `targets/cloudflare/wrangler.jsonc` or bumping wrangler, regenerate the Worker types with `npm run types --workspace @cerebryte-neuron/target-cloudflare` and commit `worker-configuration.d.ts`.
+
+The Worker bundles and tests `packages/core` from its TypeScript source, so neither needs a build first; `npm run typecheck` builds `dist/` for consumers that need compiled output.
+
+Install scripts run only for packages approved in `allowScripts` in `package.json` (`strict-allow-scripts` in `.npmrc`). A new dependency with an install script fails `npm ci` until it is reviewed and approved with `npm approve-scripts <package>`.
 
 ### Issues
 

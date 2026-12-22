@@ -1,0 +1,82 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One group per PR, superseded PR runs cancelled; every main commit gets its own run.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    name: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # The job always runs and reports, so it can be a required check. A pull
+      # request that changes only Markdown skips the code checks; formatting,
+      # which covers Markdown, always runs.
+      - name: Decide whether code changed
+        id: scope
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # HEAD is the PR merge commit and HEAD^1 its base. --no-renames lists a
+          # rename's old path too, so code renamed to .md still counts as code. A git
+          # error fails the step instead of skipping the build.
+          changed=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          if [ -z "$changed" ] || grep -qvE '\.md$' <<< "$changed"; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+            echo "Only Markdown changed; skipping typecheck, lint, tests and the bundle." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install
+        run: .github/scripts/npm-retry.sh ci
+
+      - name: Verify registry signatures
+        run: .github/scripts/npm-retry.sh audit signatures
+
+      - name: Format
+        run: npm run format:check
+
+      - name: Worker types are current
+        if: steps.scope.outputs.code == 'true'
+        run: npm run types:check --workspace @cerebryte-neuron/target-cloudflare
+
+      - name: Typecheck
+        if: steps.scope.outputs.code == 'true'
+        run: npm run typecheck
+
+      - name: Lint
+        if: steps.scope.outputs.code == 'true'
+        run: npm run lint
+
+      - name: Test
+        if: steps.scope.outputs.code == 'true'
+        run: npm test
+
+      - name: Worker bundles from source
+        if: steps.scope.outputs.code == 'true'
+        run: npm run bundle:check --workspace @cerebryte-neuron/target-cloudflare

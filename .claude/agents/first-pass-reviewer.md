@@ -13,7 +13,7 @@ You find candidate problems. You do not fix them and you do not decide which one
 - Parity between the Cloudflare and generic-binary deployments: same protocol behaviour, same limits, same error responses.
 - Project rules: dead code, stubs, commented-out blocks, secrets in code or logs, direct operational changes instead of audited APIs, endpoints missing from the generated API spec, missing tests, missing metrics or telemetry on anything operational, new dependencies where the platform or an existing one would do.
 - Trust-model drift: Neuron parsing or branching on payloads it should treat as opaque ciphertext, logging ciphertext or metadata beyond what routing needs, push payloads carrying more than a category and an opaque reference, any path that lets a client or the fleet be reached without an enrolled identity.
-- Content split: real account IDs, zone or hostnames, namespace IDs, fleet ids, node names or secret names in this public repo, or a link to `cerebryte-ops`.
+- Content split: real account IDs, zone or hostnames, namespace IDs, fleet ids, node names or secret names in this public repo, or any reference to a private repository, its issues or plans.
 - CI: workflows that re-run or redeploy when nothing relevant changed, or that fail permanently on a transient outage.
 - Flag, do not judge, anything touching the envelope boundary, signature verification, connection auth or pairing, enrollment routing records, push credentials, quotas and abuse limits, secrets, deploy config or storage migrations: mark it "needs adversarial-verifier".
 

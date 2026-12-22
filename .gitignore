@@ -39,3 +39,8 @@ credentials.json
 
 # OS / editor
 .DS_Store
+
+# Build output and dependencies
+node_modules/
+dist/
+*.tsbuildinfo
