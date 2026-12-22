@@ -377,14 +377,12 @@ export function createApp(
   });
   app.openAPIRegistry.registerPath(operatorStatusRoute);
   // Every method, so that a wrong one is answered as an unknown path rather than 405. HEAD is
-  // asked as GET, and answered without its body.
+  // asked as GET, and answered without its body. The token is checked first, for every request,
+  // so a wrong method or a missing status takes as long as a wrong token.
   app.all(OPERATOR_STATUS_PATH, async (c) => {
+    const authorized = await isOperator(c.req.raw.headers.get('authorization'));
     const method = c.req.method;
-    if (
-      !status ||
-      (method !== 'GET' && method !== 'HEAD') ||
-      !(await isOperator(c.req.raw.headers.get('authorization')))
-    ) {
+    if (!status || (method !== 'GET' && method !== 'HEAD') || !authorized) {
       return refuse(c, 'not_found');
     }
     c.set('operation', 'operator_status');

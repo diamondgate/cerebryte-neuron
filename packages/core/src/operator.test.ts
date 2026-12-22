@@ -122,25 +122,74 @@ describe('operatorCheck', () => {
     }
   });
 
+  /** What each call of the digest hashed, as text. */
+  const hashed = (digest: { mock: { calls: unknown[][] } }) =>
+    digest.mock.calls.map(([, data]) => new TextDecoder().decode(data as Uint8Array));
+
   it('hashes the configured token once, and each presented token once', async () => {
     const digest = vi.spyOn(globalThis.crypto.subtle, 'digest');
     const once = operatorCheck(BASE64URL);
-    expect(digest).toHaveBeenCalledTimes(1);
+    expect(hashed(digest)).toStrictEqual([BASE64URL]);
     await once(`Bearer ${BASE64URL}`);
     await once(`Bearer ${'B'.repeat(43)}`);
-    expect(digest).toHaveBeenCalledTimes(3);
+    expect(hashed(digest)).toStrictEqual([BASE64URL, BASE64URL, 'B'.repeat(43)]);
   });
 
-  it.each([
+  const malformed = [
+    ['no header', null],
+    ['an empty header', ''],
     ['a 10 KB header', `Bearer ${'A'.repeat(10 * 1024)}`],
     ['a token of 513 characters', `Bearer ${'A'.repeat(513)}`],
     ['another scheme', `Basic ${BASE64URL}`],
     ['no token', 'Bearer '],
-  ])('refuses %s without hashing it', async (_, header) => {
+    ['two spaces', `Bearer  ${BASE64URL}`],
+    ['a space within the token', `Bearer ${BASE64URL.slice(0, 20)} ${BASE64URL.slice(20)}`],
+  ] as const;
+
+  it.each(malformed)(
+    'refuses %s, hashing exactly once, a fixed stand-in and never the header',
+    async (_, header) => {
+      const once = operatorCheck(BASE64URL);
+      const digest = vi.spyOn(globalThis.crypto.subtle, 'digest');
+      expect(await once(header)).toBe(false);
+      expect(digest).toHaveBeenCalledTimes(1);
+      const [standIn = ''] = hashed(digest);
+      expect(standIn.length).toBeLessThanOrEqual(512);
+      expect(standIn).not.toContain(BASE64URL.slice(0, 11));
+      // The stand-in is no token: it can never be configured, nor presented.
+      expect(() => operatorCheck(standIn)).toThrow(ConfigError);
+      expect(await once(`Bearer ${standIn}`)).toBe(false);
+    },
+  );
+
+  it('hashes the same stand-in for every malformed header', async () => {
     const once = operatorCheck(BASE64URL);
     const digest = vi.spyOn(globalThis.crypto.subtle, 'digest');
-    expect(await once(header)).toBe(false);
-    expect(digest).not.toHaveBeenCalled();
+    for (const [, header] of malformed) await once(header);
+    expect(new Set(hashed(digest)).size).toBe(1);
+  });
+
+  it.each([
+    ...malformed,
+    ['the token', `Bearer ${BASE64URL}`],
+    ['a wrong token', 'Bearer x'],
+  ] as const)(
+    'without a token, hashes the stand-in once when it starts, then refuses %s hashing once',
+    async (_, header) => {
+      const digest = vi.spyOn(globalThis.crypto.subtle, 'digest');
+      const none = operatorCheck(undefined);
+      expect(digest).toHaveBeenCalledTimes(1);
+      expect(await none(header)).toBe(false);
+      expect(digest).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('refuses the stand-in itself without a token, though its digest matches', async () => {
+    const digest = vi.spyOn(globalThis.crypto.subtle, 'digest');
+    const none = operatorCheck(undefined);
+    const [standIn = ''] = hashed(digest);
+    expect(await none(null)).toBe(false);
+    expect(await none(`Bearer ${standIn}`)).toBe(false);
   });
 
   it('passes a token of 512 characters', async () => {
@@ -148,10 +197,15 @@ describe('operatorCheck', () => {
     expect(await operatorCheck(longest)(`Bearer ${longest}`)).toBe(true);
   });
 
-  it('refuses everything, without throwing, when a digest fails', async () => {
+  it.each([
+    ['a token', BASE64URL],
+    ['no token', undefined],
+  ])('refuses everything, without throwing, when a digest fails, with %s', async (_, token) => {
     vi.spyOn(globalThis.crypto.subtle, 'digest').mockRejectedValue(new Error('MARKER-7f3a'));
-    const failing = operatorCheck(BASE64URL);
-    expect(await failing(`Bearer ${BASE64URL}`)).toBe(false);
+    const failing = operatorCheck(token);
+    for (const header of [`Bearer ${BASE64URL}`, null, `Bearer ${'A'.repeat(10 * 1024)}`]) {
+      expect(await failing(header)).toBe(false);
+    }
   });
 
   it('throws on an invalid token, without quoting it', () => {

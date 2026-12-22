@@ -1801,6 +1801,41 @@ describe('GET /v1/operator/status', () => {
     }
   });
 
+  it('hashes exactly once for every request to its path, answered or refused', async () => {
+    const apps = {
+      served,
+      'no operator status': createApp(config),
+      'no token': createApp(config, undefined, { operator: operator({ token: undefined }) }),
+    };
+    for (const [name, each] of Object.entries(apps)) {
+      for (const [method, headers] of [
+        ['GET', asOperator().headers],
+        ['HEAD', asOperator().headers],
+        ['GET', {}],
+        ['GET', { authorization: 'Bearer ' }],
+        ['GET', { authorization: `Basic ${TOKEN}` }],
+        ['GET', { authorization: `Bearer ${'A'.repeat(10 * 1024)}` }],
+        ['GET', { authorization: `Bearer ${'B'.repeat(48)}` }],
+        ['POST', asOperator().headers],
+        ['PUT', {}],
+        ['OPTIONS', asOperator().headers],
+      ] as const) {
+        const digest = vi.spyOn(globalThis.crypto.subtle, 'digest');
+        const res = await each.request(STATUS, { method, headers });
+        const answered =
+          name === 'served' &&
+          method !== 'POST' &&
+          method !== 'PUT' &&
+          method !== 'OPTIONS' &&
+          'authorization' in headers &&
+          headers.authorization === `Bearer ${TOKEN}`;
+        expect([name, method, res.status]).toStrictEqual([name, method, answered ? 200 : 404]);
+        expect(digest).toHaveBeenCalledTimes(1);
+        digest.mockRestore();
+      }
+    }
+  });
+
   it.each([
     [`${STATUS}/`],
     ['/v1/operator'],

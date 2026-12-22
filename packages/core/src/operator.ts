@@ -5,8 +5,9 @@
 //
 // The token is checked by its SHA-256, the configured one hashed once, and the two digests compared
 // in constant time, so the comparison neither stops at the first differing byte nor tells the
-// token's length. Nothing here ever puts the token, or what a request presented, in an error, a
-// log line or a metric.
+// token's length. Every check does the same work, one digest and one comparison, whether a token
+// is configured or not and whatever the request presented, so its time tells neither. Nothing here
+// ever puts the token, or what a request presented, in an error, a log line or a metric.
 import { ConfigError } from './config.js';
 
 /** The fewest characters a token has: 43 base64url characters hold 256 random bits. */
@@ -25,6 +26,13 @@ const HEX = /^[0-9A-Fa-f]+$/;
 
 /** A presented token as RFC 6750 spells one (section 2.1, b64token). */
 const B64TOKEN = /^[A-Za-z0-9._~+/-]+=*$/;
+
+/**
+ * What a check hashes, and compares against, in place of a token it does not have. Fixed, since a
+ * Worker may not make random values as it starts; its space makes it no valid token, so it never
+ * matches one, and every check that uses it is refused whatever the comparison gives.
+ */
+const STAND_IN = 'no operator token'.padEnd(MINIMUM_OPERATOR_TOKEN_LENGTH, '.');
 
 /**
  * The operator token as the deployment gives it: undefined when it gives none, which leaves the
@@ -55,19 +63,20 @@ export type OperatorCheck = (authorization: string | null) => Promise<boolean>;
  * The check for `token`, validated as parseOperatorToken does; one that passes nothing when there
  * is no token. It takes an Authorization header of the `Bearer` scheme, in any case (RFC 9110,
  * section 11.1), one space and the token, and nothing else; a header longer than any token could
- * make is refused before it is looked at.
+ * make is refused unread. Each check hashes once and compares once: what was presented, or the
+ * stand-in when nothing well-formed was, against the token's digest, or the stand-in's when there
+ * is no token.
  */
 export function operatorCheck(token: string | undefined): OperatorCheck {
   const configured = parseOperatorToken(token);
-  if (configured === undefined) return async () => false;
-  const expected = sha256(configured);
+  const expected = sha256(configured ?? STAND_IN);
   // Awaited by each check, so a failure is seen there; this only keeps it from going unhandled.
   expected.catch(() => undefined);
   return async (authorization) => {
     const presented = bearerToken(authorization);
-    if (presented === undefined) return false;
     try {
-      return constantTimeEqual(await sha256(presented), await expected);
+      const equal = constantTimeEqual(await sha256(presented ?? STAND_IN), await expected);
+      return equal && presented !== undefined && configured !== undefined;
     } catch {
       // A digest that fails passes nothing, and is answered as any wrong token is: a 500 would
       // tell a caller without the token that the path exists.
