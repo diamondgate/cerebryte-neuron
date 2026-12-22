@@ -17,6 +17,14 @@ export type {
   SignedObjectRejectionReason,
   SignerReference,
 } from './protocol/signed-object.js';
+export {
+  exceedsMaximumFrameLength,
+  parseSessionFrame,
+  SessionFrameError,
+  sessionIdFromHelloHash,
+  sessionIdText,
+} from './protocol/session-frame.js';
+export type { SessionFrame, SessionFrameType } from './protocol/session-frame.js';
 export { SignedObjectVerifier, SignerDirectory } from './protocol/signed-object-verifier.js';
 export type {
   CheckedObject,

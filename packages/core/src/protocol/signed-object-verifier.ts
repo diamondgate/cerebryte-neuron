@@ -10,6 +10,7 @@ import {
   hasCompositePublicKeyShape,
   verifyCompositeSignature,
 } from '../crypto/composite.js';
+import { copyBytes, toHex } from './bytes.js';
 import {
   type SignatureLabel,
   type SignatureSlot,
@@ -19,7 +20,6 @@ import {
   type SignerReference,
   bytesEqual,
   concat,
-  copyBytes,
   encodeSignerReference,
   isToken,
   parseSignedObject,
@@ -480,8 +480,4 @@ function wholeSeconds(milliseconds: number): bigint {
 function plusTolerance(seconds: bigint): bigint {
   const sum = seconds + CLOCK_TOLERANCE;
   return sum > INT64_MAX ? INT64_MAX : sum;
-}
-
-function toHex(bytes: Uint8Array): string {
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }

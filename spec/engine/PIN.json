@@ -9,6 +9,10 @@
     "signed-object.json": {
       "source": "spec/vectors/signed-object.json",
       "sha256": "f49f96e7977ebdde07241e12d3a9c4a528354ee32722b2a91eedaab390e3b007"
+    },
+    "session.json": {
+      "source": "spec/vectors/session.json",
+      "sha256": "e6fa905eef13340e82f247f0d49b98fe3edbde76bc52230fa4068806d4fc53ad"
     }
   }
 }
