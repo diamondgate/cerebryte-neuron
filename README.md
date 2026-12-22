@@ -2,6 +2,10 @@
 
 Zero-trust cloud mediator for Cerebryte — relays end-to-end-encrypted control traffic and push notifications between mobile clients and on-prem fleets; reference deployments for Cloudflare and generic hosts
 
+## Deploying
+
+To run your own Neuron, follow the [Cloudflare self-deploy guide](docs/deploy-cloudflare.md).
+
 ## Contributing
 
 After cloning, run once:
