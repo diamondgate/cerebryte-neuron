@@ -4,6 +4,7 @@ export type { FleetConfig, NeuronConfig } from './config.js';
 export { CompositeSignatureError, verifyCompositeSignature } from './crypto/composite.js';
 export { neuronCatalogue } from './metrics/catalogue.js';
 export { encodeJsonMetrics, encodePrometheusText } from './metrics/encoders.js';
+export { fitSample } from './metrics/family.js';
 export type { MetricFamily, MetricKind, MetricLabels, MetricUnit } from './metrics/family.js';
 export { MetricRegistry } from './metrics/registry.js';
 export type { MetricsSnapshot, SnapshotFamily, SnapshotSample } from './metrics/registry.js';
