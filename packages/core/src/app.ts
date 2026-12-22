@@ -3,11 +3,17 @@
 // /v1/fleets/{fleetId} (cerebryte-neuron#1, "Client side").
 //
 // The edge is internet-facing and fails closed. A request is checked in this order, and refused at
-// the first check it fails: the path is one Neuron serves; its fleet is in the allowlist, or else it
-// gets exactly the answer an unknown path gets, and nothing is kept for it; the method; the media
-// type; the size, before the body is read past it; the structure. A request that passes every check
-// is answered 503 fleet_link_down until the coordinator link exists. Nothing in a request is
+// the first check it fails: its address's allowance, for every path but the health check and the
+// document; the path is one Neuron serves; its fleet is in the allowlist, or else it gets exactly
+// the answer an unknown path gets, and nothing is kept for it; the method; the media type; the
+// declared size; for a hello, its address's and then its fleet's sign-in allowance, before the body
+// is read; the size, before the body is read past it; the structure. A request that passes every
+// check is answered 503 fleet_link_down until the coordinator link exists. Nothing in a request is
 // trusted, echoed or logged: Neuron routes ciphertext, and the fleet's verifiers check it all again.
+//
+// The rate limits resist abuse and are never authority (src/limits/limiter.ts): a limiter that
+// fails lets the request through, and is counted. The address limit comes before the fleet check,
+// so its refusal says nothing of which fleets are served.
 //
 // Every answer is counted once it is given, through the deployment's metrics sink: by operation,
 // status and reason, with the time taken and the body bytes read, and a failure of the edge itself
@@ -17,9 +23,12 @@ import { createRoute, OpenAPIHono, type RouteConfig, z } from '@hono/zod-openapi
 import type { Context } from 'hono';
 import { errorName } from './error-name.js';
 import { FLEET_ID_PATTERN, type FleetConfig, type NeuronConfig, parseConfig } from './config.js';
+import { clientAddressKey } from './limits/address.js';
+import { type GuardedLimiter, guardedLimits, noLimits, type RateLimits } from './limits/limiter.js';
 import {
   edgeBodyBytesTotal,
   edgeInternalErrorsTotal,
+  edgeLimitErrorsTotal,
   type EdgeOperation,
   edgeRejectsTotal,
   edgeRequestSeconds,
@@ -87,7 +96,7 @@ const responderRoute = createRoute({
   description:
     "Relays the engine's `getSessionResponder` to the fleet's coordinator, once the coordinator link exists.",
   request: { params: fleetParams },
-  responses: problemResponses(['not_found', 'fleet_link_down']),
+  responses: problemResponses(['rate_limited', 'not_found', 'fleet_link_down']),
 });
 
 const openSessionRoute = createRoute({
@@ -104,6 +113,7 @@ const openSessionRoute = createRoute({
     ),
   },
   responses: problemResponses([
+    'rate_limited',
     'not_found',
     'unsupported_media_type',
     'body_too_large',
@@ -130,6 +140,7 @@ const exchangeFrameRoute = createRoute({
     ),
   },
   responses: problemResponses([
+    'rate_limited',
     'not_found',
     'unsupported_media_type',
     'body_too_large',
@@ -147,6 +158,7 @@ const documentConfig = {
     description: [
       "Neuron relays a fleet's sessions between its clients and its coordinator, and sees ciphertext and routing metadata only. Every refusal is a JSON `Problem` whose `reason` is a stable code, as the engine's.",
       'Any path not listed here, and any path naming a fleet this Neuron does not serve, is answered 404 `not_found`, identically. A listed path asked with another method is answered 405 `method_not_allowed`, with `Allow`. A failure of Neuron itself is answered 500 `internal_error`.',
+      'Every path but `/health` and `/openapi.json`, listed or not, may be answered 429 `rate_limited`, with `Retry-After`, before anything else is checked, when its address has made too many requests; a hello also when its address or its fleet has sent too many hellos.',
     ].join('\n\n'),
   },
 };
@@ -162,6 +174,12 @@ type Edge = {
     bodyBytes: number;
     /** What failed, once the edge itself has. */
     error: ErrorClass;
+    /** The edge's limits, unable to fail it. */
+    limits: Record<keyof RateLimits, GuardedLimiter>;
+    /** The client's address as its limits key it, or undefined when it has none; never recorded. */
+    addressKey: string | undefined;
+    /** How many rate limit checks failed and let the request through, once one has. */
+    limitErrors: number;
   };
 };
 type EdgeContext = Context<Edge>;
@@ -182,9 +200,25 @@ const relayOperations: readonly [
   [exchangeFrameRoute, 'frame', exchangeFrame],
 ];
 
+/** What a target gives the edge besides its configuration and its metrics sink. */
+export interface EdgeOptions {
+  /** The edge's rate limits; none when not given. */
+  readonly limits?: RateLimits;
+  /**
+   * The client's address as the target knows it; the address limits are skipped for a request it
+   * gives none for, or one that is not an address.
+   */
+  readonly clientAddress?: (c: Context) => string | undefined;
+}
+
 /** The edge's API, recording its metrics through `metrics`. */
-export function createApp(config: NeuronConfig, metrics: MetricsSink = discardMetrics) {
+export function createApp(
+  config: NeuronConfig,
+  metrics: MetricsSink = discardMetrics,
+  { limits = noLimits, clientAddress = () => undefined }: EdgeOptions = {},
+) {
   const sink = guardedSink(metrics);
+  const guarded = guardedLimits(limits);
   // Routes on the path exactly as received, never percent-decoded, so each path has one spelling.
   const app = new OpenAPIHono<Edge>({ getPath: (request) => new URL(request.url).pathname });
   app.notFound((c) => refuse(c, 'not_found'));
@@ -202,6 +236,19 @@ export function createApp(config: NeuronConfig, metrics: MetricsSink = discardMe
     c.set('operation', 'not_found');
     await next();
     record(sink, c, (performance.now() - started) / 1000);
+  });
+
+  // The address limit, before the fleet check, so that its refusal says nothing of which fleets
+  // are served and an unknown path spends the allowance as any other does. The health check and
+  // the document answer everyone alike and cost little, so they are not limited.
+  app.use(async (c, next) => {
+    c.set('limits', guarded);
+    if (c.req.path !== '/health' && c.req.path !== '/openapi.json') {
+      const key = clientAddressKey(clientAddress(c));
+      c.set('addressKey', key);
+      if (!(await admits(c, 'address', key))) return refuse(c, 'rate_limited');
+    }
+    await next();
   });
 
   // The fleet check, before any method, media type or body is looked at. A fleet it does not
@@ -270,6 +317,8 @@ function record(sink: MetricsSink, c: EdgeContext, seconds: number): void {
   if (reason !== undefined) sink.increment(edgeRejectsTotal, { operation, reason });
   const error = c.get('error');
   if (error !== undefined) sink.increment(edgeInternalErrorsTotal, { operation, error });
+  const limitErrors = c.get('limitErrors');
+  if (limitErrors !== undefined) sink.increment(edgeLimitErrorsTotal, { operation }, limitErrors);
   sink.observe(edgeRequestSeconds, seconds, { operation });
   const bytes = c.get('bodyBytes');
   if (bytes !== undefined) sink.increment(edgeBodyBytesTotal, { operation }, bytes);
@@ -280,11 +329,39 @@ function record(sink: MetricsSink, c: EdgeContext, seconds: number): void {
     seconds,
     bodyBytes: bytes ?? 0,
     ...(error === undefined ? {} : { error }),
+    ...(limitErrors === undefined ? {} : { limitErrors }),
   });
 }
 
+/**
+ * Whether `limit` lets the request on: true when it has no key to limit by, and when its limiter
+ * failed, which is counted.
+ */
+async function admits(
+  c: EdgeContext,
+  limit: keyof RateLimits,
+  key: string | undefined,
+): Promise<boolean> {
+  if (key === undefined) return true;
+  const outcome = await c.get('limits')[limit](key);
+  if (outcome === 'failed') c.set('limitErrors', (c.get('limitErrors') ?? 0) + 1);
+  return outcome !== 'refused';
+}
+
+/**
+ * Whether a hello may be read. Until the engine specifies relay-sign-in, the hello is the only
+ * compute an unauthenticated caller can ask for, so it takes the sign-in limits: its address's,
+ * then its fleet's, so a refused address spends nothing of its fleet's allowance.
+ */
+async function signInAdmits(c: EdgeContext): Promise<boolean> {
+  return (
+    (await admits(c, 'addressSignIn', c.get('addressKey'))) &&
+    (await admits(c, 'fleetSignIn', c.get('fleet').id))
+  );
+}
+
 async function openSession(c: EdgeContext): Promise<Response> {
-  const body = await readBody(c, SIGNED_OBJECT, MAXIMUM_HELLO_LENGTH);
+  const body = await readBody(c, SIGNED_OBJECT, MAXIMUM_HELLO_LENGTH, signInAdmits);
   if (typeof body === 'string') return refuse(c, body);
   let header;
   try {
@@ -319,8 +396,9 @@ const INITIAL_BODY_CAPACITY = 64 << 10;
 /**
  * The request's body, once its media type is `mediaType`, or the reason it is refused: at most
  * `maximum` bytes, and exactly its Content-Length when it declares one. A declared length over
- * `maximum` is refused before anything is read; a body that runs past its limit is refused as
- * soon as it does, and one that ends short of its declared length once it ends.
+ * `maximum` is refused before anything is read; then the request is refused rate_limited, still
+ * unread, unless `admit` lets it on; a body that runs past its limit is refused as soon as it
+ * does, and one that ends short of its declared length once it ends.
  *
  * Memory follows the bytes received, never the length declared: nothing is allocated before the
  * first byte, and the buffer starts at 64 KiB and doubles, up to the declared length or `maximum`,
@@ -333,6 +411,7 @@ async function readBody(
   c: EdgeContext,
   mediaType: string,
   maximum: number,
+  admit?: (c: EdgeContext) => Promise<boolean>,
 ): Promise<Uint8Array | EdgeReason> {
   const request = c.req.raw;
   if (!hasMediaType(request.headers.get('content-type'), mediaType)) {
@@ -345,6 +424,7 @@ async function readBody(
     declared = Number(header);
     if (!Number.isSafeInteger(declared) || declared > maximum) return 'body_too_large';
   }
+  if (admit && !(await admit(c))) return 'rate_limited';
   if (!request.body) return declared ? 'body_unreadable' : new Uint8Array(0);
   const limit = declared ?? maximum;
   let body = new Uint8Array(0);

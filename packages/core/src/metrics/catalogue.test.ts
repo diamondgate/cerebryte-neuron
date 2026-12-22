@@ -59,6 +59,7 @@ describe('the catalogue', () => {
       ['neuron_edge_request_seconds', 'summary', ['operation']],
       ['neuron_edge_body_bytes_total', 'counter', ['operation']],
       ['neuron_edge_internal_errors_total', 'counter', ['operation', 'error']],
+      ['neuron_edge_limit_errors_total', 'counter', ['operation']],
     ]);
   });
 
@@ -67,13 +68,13 @@ describe('the catalogue', () => {
       const spec = family.labels.find((l) => l.name === label)?.values;
       return spec instanceof Set ? [...spec].sort() : spec;
     };
-    const [requests, rejects, seconds, bytes, internalErrors] = neuronCatalogue;
+    const [requests, rejects, seconds, bytes, internalErrors, limitErrors] = neuronCatalogue;
     const operations = [...edgeOperations].sort();
-    for (const family of [requests, rejects, seconds, bytes, internalErrors]) {
+    for (const family of [requests, rejects, seconds, bytes, internalErrors, limitErrors]) {
       expect(values(family, 'operation')).toStrictEqual(operations);
     }
     expect(values(requests, 'status')).toStrictEqual(
-      ['200', '400', '403', '404', '405', '413', '415', '500', '503', 'other'].sort(),
+      ['200', '400', '403', '404', '405', '413', '415', '429', '500', '503', 'other'].sort(),
     );
     expect(values(rejects, 'reason')).toStrictEqual([...Object.keys(edgeProblems), 'other'].sort());
     expect(values(internalErrors, 'error')).toStrictEqual(

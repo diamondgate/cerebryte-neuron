@@ -4,6 +4,8 @@ import vector from '../../../spec/engine/session.json' with { type: 'json' };
 import signedObjects from '../../../spec/engine/signed-object.json' with { type: 'json' };
 import { createApp } from './app.js';
 import { parseConfig } from './config.js';
+import { noLimits, type RateLimiter, type RateLimits } from './limits/limiter.js';
+import { tokenBucket } from './limits/token-bucket.js';
 import { encodeJsonMetrics, encodePrometheusText } from './metrics/encoders.js';
 import { neuronCatalogue } from './metrics/catalogue.js';
 import { MetricRegistry } from './metrics/registry.js';
@@ -1041,5 +1043,497 @@ describe("the edge's metrics", () => {
       expect(await snapshot(await counting.request(make()))).toStrictEqual(expected);
     }
     expect(log.mock.calls).toStrictEqual([['neuron_metrics_sink_error', 'Error']]);
+  });
+});
+
+describe("the edge's rate limits", () => {
+  const config = parseConfig(JSON.stringify({ fleets: [{ id: FLEET }, { id: OTHER }] }));
+  const ADDRESS = '192.0.2.10';
+  const helloBody = object(vector.handshake.hello);
+  const finish = object(vector.handshake.finish);
+
+  /**
+   * A limiter of `capacity` takes per key, 0 refusing every one, that never refills, keeping each
+   * key it is asked for.
+   */
+  function spending(capacity: number) {
+    const keys: string[] = [];
+    const bucket =
+      capacity > 0
+        ? tokenBucket({ capacity, refillPerSecond: 1 / 86_400, maxKeys: 1_024, clock: () => 0 })
+        : undefined;
+    const limiter: RateLimiter = {
+      take: async (key) => {
+        keys.push(key);
+        return bucket ? bucket.take(key) : false;
+      },
+    };
+    return { keys, limiter };
+  }
+
+  /** An app with `limits`, the rest none, reading each request's address from x-client-address. */
+  function limitedApp(limits: Partial<RateLimits>, sink?: MetricsSink) {
+    return createApp(config, sink, {
+      limits: { ...noLimits, ...limits },
+      clientAddress: (c) => c.req.header('x-client-address'),
+    });
+  }
+  const from = (
+    address: string | null,
+    path: string,
+    init: { method?: string; body?: BodyInit; headers?: Record<string, string> } = {},
+  ) =>
+    new Request(`http://neuron.test${path}`, {
+      ...init,
+      ...(init.body instanceof ReadableStream ? { duplex: 'half' } : {}),
+      headers: { ...init.headers, ...(address === null ? {} : { 'x-client-address': address }) },
+    } as RequestInit);
+  const helloFrom = (address: string | null, fleet = FLEET, body: BodyInit = helloBody) =>
+    from(address, sessions(fleet), {
+      method: 'POST',
+      body,
+      headers: { 'content-type': SIGNED_OBJECT },
+    });
+
+  /** A body that fails if it is ever read, and says whether it was. */
+  function unreadableBody() {
+    const state = { pulled: false };
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          state.pulled = true;
+          controller.error(new Error('the body was read'));
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    return { state, stream };
+  }
+
+  async function expectRateLimited(res: Response) {
+    expect(res.headers.get('retry-after')).toBe('10');
+    await expectProblem(res, 429, 'rate_limited');
+  }
+
+  it('refuses an address past its allowance with 429 rate_limited and Retry-After', async () => {
+    const app = limitedApp({ address: spending(2).limiter });
+    for (let i = 0; i < 2; i++) {
+      await expectProblem(
+        await app.request(from(ADDRESS, responder(FLEET))),
+        503,
+        'fleet_link_down',
+      );
+    }
+    await expectRateLimited(await app.request(from(ADDRESS, responder(FLEET))));
+    await expectProblem(
+      await app.request(from('192.0.2.11', responder(FLEET))),
+      503,
+      'fleet_link_down',
+    );
+  });
+
+  it('refuses a spent address before the path, the fleet, the method, the type or the body', async () => {
+    const app = limitedApp({ address: spending(1).limiter });
+    await app.request(from(ADDRESS, '/nope'));
+    const expected = await snapshot(await app.request(from(ADDRESS, responder(FLEET))));
+    expect(expected.status).toBe(429);
+    const { state, stream } = unreadableBody();
+    for (const request of [
+      from(ADDRESS, '/nope'),
+      from(ADDRESS, '/v1/fleets'),
+      from(ADDRESS, responder(UNLISTED)),
+      from(ADDRESS, responder(FLEET.toUpperCase())),
+      from(ADDRESS, sessions(FLEET), { method: 'PUT' }),
+      from(ADDRESS, frames(FLEET), {
+        method: 'POST',
+        body: finish,
+        headers: { 'content-type': 'text/plain' },
+      }),
+      from(ADDRESS, frames(FLEET), {
+        method: 'POST',
+        body: stream,
+        headers: { 'content-type': SESSION_FRAME, 'content-length': String(2 ** 40) },
+      }),
+      helloFrom(ADDRESS, UNLISTED),
+    ]) {
+      expect(await snapshot(await app.request(request))).toStrictEqual(expected);
+    }
+    expect(state.pulled).toBe(false);
+  });
+
+  it('answers an unlisted fleet under the allowance exactly as an unknown path', async () => {
+    const app = limitedApp({ address: spending(100).limiter });
+    const expected = await snapshot(await app.request(from(ADDRESS, '/nope')));
+    expect(expected.status).toBe(404);
+    for (const path of [
+      responder(UNLISTED),
+      sessions(UNLISTED),
+      frames(UNLISTED),
+      `/v1/fleets/${FLEET}/nope`,
+    ]) {
+      expect(await snapshot(await app.request(from(ADDRESS, path)))).toStrictEqual(expected);
+    }
+  });
+
+  it('answers an unlisted fleet past the allowance exactly as an unknown path past it', async () => {
+    const app = limitedApp({ address: spending(1).limiter });
+    await app.request(from(ADDRESS, responder(FLEET)));
+    const expected = await snapshot(await app.request(from(ADDRESS, '/nope')));
+    expect(expected.status).toBe(429);
+    expect(await snapshot(await app.request(from(ADDRESS, responder(UNLISTED))))).toStrictEqual(
+      expected,
+    );
+  });
+
+  it('spends the allowance on an unknown path as on any other', async () => {
+    const app = limitedApp({ address: spending(2).limiter });
+    await expectProblem(await app.request(from(ADDRESS, '/nope')), 404, 'not_found');
+    await expectProblem(await app.request(from(ADDRESS, responder(UNLISTED))), 404, 'not_found');
+    await expectRateLimited(await app.request(from(ADDRESS, responder(FLEET))));
+  });
+
+  it('never limits the health check or the document, by any method', async () => {
+    const { keys, limiter } = spending(0);
+    const app = limitedApp({ address: limiter, addressSignIn: limiter, fleetSignIn: limiter });
+    for (let i = 0; i < 50; i++) {
+      expect((await app.request(from(ADDRESS, '/health'))).status).toBe(200);
+      expect((await app.request(from(ADDRESS, '/openapi.json'))).status).toBe(200);
+      expect((await app.request(from(ADDRESS, '/health', { method: 'POST' }))).status).toBe(405);
+    }
+    expect(keys).toStrictEqual([]);
+    await expectRateLimited(await app.request(from(ADDRESS, '/health/')));
+  });
+
+  it('keys an address by its IPv4 address, or its IPv6 /64', async () => {
+    const { keys, limiter } = spending(100);
+    const app = limitedApp({ address: limiter });
+    for (const address of [
+      '192.0.2.10',
+      '::ffff:192.0.2.10',
+      '2001:db8:1:2::1',
+      '2001:DB8:1:2:ffff::9',
+    ]) {
+      await app.request(from(address, responder(FLEET)));
+    }
+    expect(keys).toStrictEqual([
+      '192.0.2.10',
+      '192.0.2.10',
+      '2001:db8:1:2::/64',
+      '2001:db8:1:2::/64',
+    ]);
+  });
+
+  it.each([
+    ['no address', null],
+    ['an address list', `${ADDRESS}, 198.51.100.7`],
+    ['something that is not an address', 'unknown'],
+  ])(
+    'skips the address limits for a request with %s, but not the fleet limit',
+    async (_, address) => {
+      const fleet = spending(1);
+      const app = limitedApp({
+        address: spending(0).limiter,
+        addressSignIn: spending(0).limiter,
+        fleetSignIn: fleet.limiter,
+      });
+      for (let i = 0; i < 5; i++) {
+        await expectProblem(
+          await app.request(from(address, responder(FLEET))),
+          503,
+          'fleet_link_down',
+        );
+      }
+      await expectProblem(await app.request(helloFrom(address)), 503, 'fleet_link_down');
+      await expectRateLimited(await app.request(helloFrom(address)));
+      expect(fleet.keys).toStrictEqual([FLEET, FLEET]);
+    },
+  );
+
+  describe('for a hello', () => {
+    it("refuses an address past its sign-in allowance, and leaves the fleet's alone", async () => {
+      const fleet = spending(100);
+      const app = limitedApp({ addressSignIn: spending(2).limiter, fleetSignIn: fleet.limiter });
+      for (let i = 0; i < 2; i++) {
+        await expectProblem(await app.request(helloFrom(ADDRESS)), 503, 'fleet_link_down');
+      }
+      await expectRateLimited(await app.request(helloFrom(ADDRESS)));
+      await expectRateLimited(await app.request(helloFrom(ADDRESS, OTHER)));
+      expect(fleet.keys).toStrictEqual([FLEET, FLEET]);
+      await expectProblem(await app.request(helloFrom('192.0.2.11')), 503, 'fleet_link_down');
+    });
+
+    it('refuses a fleet past its sign-in allowance, whatever the address', async () => {
+      const app = limitedApp({
+        addressSignIn: spending(100).limiter,
+        fleetSignIn: spending(2).limiter,
+      });
+      await expectProblem(await app.request(helloFrom('192.0.2.1')), 503, 'fleet_link_down');
+      await expectProblem(await app.request(helloFrom('2001:db8::1')), 503, 'fleet_link_down');
+      await expectRateLimited(await app.request(helloFrom('198.51.100.7')));
+      await expectRateLimited(await app.request(helloFrom(null)));
+      await expectProblem(await app.request(helloFrom('192.0.2.1', OTHER)), 403, 'wrong_fleet');
+    });
+
+    it.each([
+      ['by address', { addressSignIn: spending(0).limiter }],
+      ['by fleet', { fleetSignIn: spending(0).limiter }],
+    ])('refuses a hello %s without reading its body', async (_, limits) => {
+      const app = limitedApp(limits);
+      const { state, stream } = unreadableBody();
+      await expectRateLimited(await app.request(helloFrom(ADDRESS, FLEET, stream)));
+      expect(state.pulled).toBe(false);
+      const control = unreadableBody();
+      const open = limitedApp({});
+      await expectProblem(
+        await open.request(helloFrom(ADDRESS, FLEET, control.stream)),
+        400,
+        'body_unreadable',
+      );
+      expect(control.state.pulled).toBe(true);
+    });
+
+    it('checks the method, the media type and the declared size before the sign-in limits', async () => {
+      const { keys, limiter } = spending(0);
+      const app = limitedApp({ addressSignIn: limiter, fleetSignIn: limiter });
+      const hello = (headers: Record<string, string>) =>
+        from(ADDRESS, sessions(FLEET), { method: 'POST', body: helloBody, headers });
+      await expectProblem(
+        await app.request(from(ADDRESS, sessions(FLEET), { method: 'PUT' })),
+        405,
+        'method_not_allowed',
+      );
+      await expectProblem(
+        await app.request(hello({ 'content-type': 'text/plain' })),
+        415,
+        'unsupported_media_type',
+      );
+      await expectProblem(
+        await app.request(
+          hello({ 'content-type': SIGNED_OBJECT, 'content-length': String(MAXIMUM_HELLO + 1) }),
+        ),
+        413,
+        'body_too_large',
+      );
+      await expectProblem(
+        await app.request(hello({ 'content-type': SIGNED_OBJECT, 'content-length': 'abc' })),
+        400,
+        'body_unreadable',
+      );
+      expect(keys).toStrictEqual([]);
+      await expectRateLimited(await app.request(hello({ 'content-type': SIGNED_OBJECT })));
+    });
+
+    it('spends the sign-in allowance on a hello it then refuses', async () => {
+      const app = limitedApp({ addressSignIn: spending(1).limiter });
+      const truncated = helloBody.subarray(0, 200);
+      await expectProblem(
+        await app.request(helloFrom(ADDRESS, FLEET, truncated)),
+        400,
+        'malformed',
+      );
+      await expectRateLimited(await app.request(helloFrom(ADDRESS)));
+    });
+
+    it('keys the sign-in limits by the address key and the fleet id alone', async () => {
+      const address = spending(100);
+      const fleet = spending(100);
+      const app = limitedApp({ addressSignIn: address.limiter, fleetSignIn: fleet.limiter });
+      await app.request(helloFrom('2001:db8:a:b:c:d:e:f'));
+      await app.request(helloFrom('::ffff:198.51.100.7', OTHER));
+      expect(address.keys).toStrictEqual(['2001:db8:a:b::/64', '198.51.100.7']);
+      expect(fleet.keys).toStrictEqual([FLEET, OTHER]);
+    });
+  });
+
+  it('takes no sign-in allowance for the responder or a frame', async () => {
+    const { keys, limiter } = spending(0);
+    const app = limitedApp({ addressSignIn: limiter, fleetSignIn: limiter });
+    await expectProblem(await app.request(from(ADDRESS, responder(FLEET))), 503, 'fleet_link_down');
+    const frame = from(ADDRESS, frames(FLEET), {
+      method: 'POST',
+      body: finish,
+      headers: { 'content-type': SESSION_FRAME },
+    });
+    await expectProblem(await app.request(frame), 503, 'fleet_link_down');
+    expect(keys).toStrictEqual([]);
+  });
+
+  describe('when a limiter fails', () => {
+    const failing = (thrown: unknown): RateLimiter => ({ take: () => Promise.reject(thrown) });
+
+    it('lets the request through, counts each failure, and logs the first by name alone', async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const registry = new MetricRegistry(neuronCatalogue, 1_700_000_000);
+      const records: unknown[] = [];
+      const sink: MetricsSink = {
+        increment: (family, labels, amount) => registry.increment(family, labels, amount),
+        observe: (family, seconds, labels) => registry.observe(family, seconds, labels),
+        request: ({ seconds: _, ...answered }) => records.push(answered),
+      };
+      const app = limitedApp(
+        {
+          address: failing(new TypeError(`MARKER-7f3a ${ADDRESS}`)),
+          addressSignIn: failing(new Error(ADDRESS)),
+          fleetSignIn: { take: async () => undefined as unknown as boolean },
+        },
+        sink,
+      );
+      await expectProblem(await app.request(helloFrom(ADDRESS)), 503, 'fleet_link_down');
+      await expectProblem(
+        await app.request(from(ADDRESS, responder(FLEET))),
+        503,
+        'fleet_link_down',
+      );
+      await expectProblem(await app.request(from(ADDRESS, '/nope')), 404, 'not_found');
+      expect(log.mock.calls).toStrictEqual([['neuron_rate_limit_error', 'TypeError']]);
+      const family = registry
+        .snapshot(1_700_000_100)
+        .families.find((f) => f.name === 'neuron_edge_limit_errors_total');
+      expect(family?.samples).toStrictEqual([
+        { labels: { operation: 'hello' }, value: 3 },
+        { labels: { operation: 'not_found' }, value: 1 },
+        { labels: { operation: 'responder' }, value: 1 },
+      ]);
+      expect(records).toStrictEqual([
+        {
+          operation: 'hello',
+          status: '503',
+          reason: 'fleet_link_down',
+          bodyBytes: helloBody.length,
+          limitErrors: 3,
+        },
+        {
+          operation: 'responder',
+          status: '503',
+          reason: 'fleet_link_down',
+          bodyBytes: 0,
+          limitErrors: 1,
+        },
+        {
+          operation: 'not_found',
+          status: '404',
+          reason: 'not_found',
+          bodyBytes: 0,
+          limitErrors: 1,
+        },
+      ]);
+    });
+
+    it('answers exactly as with no limits at all', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const broken = failing(new Error('down'));
+      const app = limitedApp({ address: broken, addressSignIn: broken, fleetSignIn: broken });
+      const open = limitedApp({});
+      for (const make of [
+        () => from(ADDRESS, responder(FLEET)),
+        () => from(ADDRESS, responder(UNLISTED)),
+        () => from(ADDRESS, sessions(FLEET), { method: 'PUT' }),
+        () => helloFrom(ADDRESS),
+        () => helloFrom(ADDRESS, OTHER),
+      ]) {
+        expect(await snapshot(await app.request(make()))).toStrictEqual(
+          await snapshot(await open.request(make())),
+        );
+      }
+    });
+  });
+
+  describe('metrics', () => {
+    const recorded = (limits: Partial<RateLimits>) => {
+      const samples: unknown[] = [];
+      const sink: MetricsSink = {
+        increment: (family, labels, amount = 1) =>
+          samples.push(['increment', family.exportedName, labels, amount]),
+        observe: (family, _, labels) => samples.push(['observe', family.exportedName, labels]),
+      };
+      return { app: limitedApp(limits, sink), samples };
+    };
+
+    it('counts a refusal by address as an unknown path, whatever path it names', async () => {
+      const counted = async (request: Request) => {
+        const { app, samples } = recorded({ address: spending(0).limiter });
+        await app.request(request);
+        return samples;
+      };
+      const expected = [
+        ['increment', 'neuron_edge_requests_total', { operation: 'not_found', status: '429' }, 1],
+        [
+          'increment',
+          'neuron_edge_rejects_total',
+          { operation: 'not_found', reason: 'rate_limited' },
+          1,
+        ],
+        ['observe', 'neuron_edge_request_seconds', { operation: 'not_found' }],
+      ];
+      for (const request of [
+        from(ADDRESS, '/nope'),
+        from(ADDRESS, responder(FLEET)),
+        from(ADDRESS, responder(UNLISTED)),
+        helloFrom(ADDRESS),
+        helloFrom(ADDRESS, UNLISTED),
+      ]) {
+        expect(await counted(request)).toStrictEqual(expected);
+      }
+    });
+
+    it('counts a refusal by sign-in limit as a hello, with no body read', async () => {
+      const { app, samples } = recorded({ fleetSignIn: spending(0).limiter });
+      await app.request(helloFrom(ADDRESS));
+      expect(samples).toStrictEqual([
+        ['increment', 'neuron_edge_requests_total', { operation: 'hello', status: '429' }, 1],
+        [
+          'increment',
+          'neuron_edge_rejects_total',
+          { operation: 'hello', reason: 'rate_limited' },
+          1,
+        ],
+        ['observe', 'neuron_edge_request_seconds', { operation: 'hello' }],
+      ]);
+    });
+
+    it('records no address, in any metric or log line, refused, failed or let through', async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const registry = new MetricRegistry(neuronCatalogue, 1_700_000_000);
+      const records: unknown[] = [];
+      const sink: MetricsSink = {
+        increment: (family, labels, amount) => registry.increment(family, labels, amount),
+        observe: (family, seconds, labels) => registry.observe(family, seconds, labels),
+        request: (answered) => records.push(answered),
+      };
+      const echoing = (allowed: boolean): RateLimiter => ({
+        take: async (key) => {
+          if (key.includes('203.0.113')) throw new TypeError(`MARKER ${key}`);
+          return allowed;
+        },
+      });
+      const apps = [
+        limitedApp({ address: spending(1).limiter, addressSignIn: spending(1).limiter }, sink),
+        limitedApp({ address: echoing(true), addressSignIn: echoing(false) }, sink),
+      ];
+      for (const app of apps) {
+        for (const address of ['203.0.113.77', '2001:db8:7f3a:7f3a::77', '::ffff:203.0.113.77']) {
+          await app.request(from(address, responder(FLEET)));
+          await app.request(helloFrom(address));
+          await app.request(from(address, '/nope'));
+        }
+      }
+      const snapshot = registry.snapshot(1_700_000_100);
+      expect(snapshot.families.map((f) => f.name)).not.toContain(
+        'neuron_metrics_series_dropped_total',
+      );
+      const written = [
+        encodePrometheusText(snapshot),
+        encodeJsonMetrics(snapshot),
+        JSON.stringify(records),
+        JSON.stringify(log.mock.calls),
+      ];
+      for (const text of written) {
+        for (const sent of ['203.0.113', '2001:db8', '7f3a', 'MARKER', '/64']) {
+          expect(text).not.toContain(sent);
+        }
+      }
+      expect(JSON.stringify(records)).toContain('rate_limited');
+      expect(log.mock.calls).toStrictEqual([['neuron_rate_limit_error', 'TypeError']]);
+    });
   });
 });
