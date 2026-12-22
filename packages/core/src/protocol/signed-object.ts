@@ -1,6 +1,7 @@
 // The signed-object framing of the engine's docs/spec/signed-object.md (protocol 1.0, suite 1),
 // matching its SignedObject: a strict parser, the signature context and the content hash. Parsing
 // checks structure only; nothing in an object is trustworthy before SignedObjectVerifier accepts it.
+import { copyBytes, Reader } from './bytes.js';
 
 /** Stable rejection reasons, in the order the verifier checks them; used as metric labels. */
 export const signedObjectRejectionReasons = [
@@ -134,7 +135,7 @@ const malformed = () => new SignedObjectRejection('malformed');
  * Anything but a Uint8Array is a TypeError: `new Uint8Array` would wrap an ArrayBuffer, not copy it.
  */
 export function parseSignedObject(data: Uint8Array): SignedObject {
-  const reader = new Reader(copyBytes(data, 'signed object'));
+  const reader = new Reader(copyBytes(data, 'signed object'), malformed);
   const encodedHeader = reader.long();
   const bodyDigest = reader.bytes(DIGEST_LENGTH);
   const section = reader.long();
@@ -223,12 +224,6 @@ export function isToken(bytes: Uint8Array): boolean {
   );
 }
 
-/** A copy of `data`, which must be a Uint8Array (a Buffer is one). */
-export function copyBytes(data: Uint8Array, name: string): Uint8Array<ArrayBuffer> {
-  if (!(data instanceof Uint8Array)) throw new TypeError(`${name} is not a Uint8Array`);
-  return new Uint8Array(data);
-}
-
 export function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   return a.length === b.length && a.every((byte, index) => byte === b[index]);
 }
@@ -245,7 +240,7 @@ export function concat(...parts: ArrayLike<number>[]): Uint8Array<ArrayBuffer> {
 
 /** Reads the protocol version before anything else: another version may lay the rest out differently. */
 function parseHeader(data: Uint8Array): SignedObjectHeader {
-  const reader = new Reader(data);
+  const reader = new Reader(data, malformed);
   const protocolVersion = { major: reader.u16(), minor: reader.u16() };
   if (compareVersions(protocolVersion, OLDEST_ACCEPTED_VERSION) < 0) {
     throw new SignedObjectRejection('protocol_version_below_floor');
@@ -254,7 +249,7 @@ function parseHeader(data: Uint8Array): SignedObjectHeader {
     throw new SignedObjectRejection('unsupported_protocol_version');
   }
   const suite = reader.u16();
-  const objectType = reader.token();
+  const objectType = readToken(reader);
   // The engine bounds the type by the context under the current major version: 235 bytes for v1.
   if (contextFor(CURRENT_PROTOCOL_VERSION.major, objectType).length > MAX_CONTEXT_LENGTH) {
     throw malformed();
@@ -276,7 +271,7 @@ function parseHeader(data: Uint8Array): SignedObjectHeader {
     throw malformed();
   }
 
-  const audience = reader.token();
+  const audience = readToken(reader);
   if (expiresAt <= issuedAt || !reader.atEnd) throw malformed();
   return {
     protocolVersion,
@@ -299,7 +294,7 @@ function readLabel(reader: Reader): SignatureLabel {
   let signer: SignerReference;
   switch (reader.u8()) {
     case SIGNER_KINDS.rosterKey:
-      signer = { kind: 'roster-key', id: reader.token() };
+      signer = { kind: 'roster-key', id: readToken(reader) };
       break;
     case SIGNER_KINDS.sessionCertificate:
       signer = {
@@ -340,59 +335,9 @@ function contextFor(major: number, objectType: string): string {
   return `cerebryte/v${major}/object/${objectType}`;
 }
 
-/**
- * Big-endian reads that throw `malformed` when the input runs out. Every length is checked against
- * what remains before anything is copied, so an untrusted length never sizes an allocation.
- */
-class Reader {
-  readonly #bytes: Uint8Array;
-  #offset = 0;
-
-  constructor(bytes: Uint8Array) {
-    this.#bytes = bytes;
-  }
-
-  get atEnd(): boolean {
-    return this.#offset === this.#bytes.length;
-  }
-
-  /** A copy of the next `count` bytes. */
-  bytes(count: number): Uint8Array<ArrayBuffer> {
-    if (count > this.#bytes.length - this.#offset) throw malformed();
-    const field = this.#bytes.slice(this.#offset, this.#offset + count);
-    this.#offset += count;
-    return field;
-  }
-
-  u8(): number {
-    return Number(this.#unsigned(1));
-  }
-
-  u16(): number {
-    return Number(this.#unsigned(2));
-  }
-
-  u64(): bigint {
-    return this.#unsigned(8);
-  }
-
-  i64(): bigint {
-    return BigInt.asIntN(64, this.#unsigned(8));
-  }
-
-  /** u32 length, then the bytes. */
-  long(): Uint8Array<ArrayBuffer> {
-    return this.bytes(Number(this.#unsigned(4)));
-  }
-
-  /** A u8-length field holding a token, checked on its bytes before they become a string. */
-  token(): string {
-    const bytes = this.bytes(this.u8());
-    if (!isToken(bytes)) throw malformed();
-    return String.fromCharCode(...bytes);
-  }
-
-  #unsigned(size: number): bigint {
-    return this.bytes(size).reduce((value, byte) => (value << 8n) | BigInt(byte), 0n);
-  }
+/** A u8-length field holding a token, checked on its bytes before they become a string. */
+function readToken(reader: Reader): string {
+  const bytes = reader.bytes(reader.u8());
+  if (!isToken(bytes)) throw malformed();
+  return String.fromCharCode(...bytes);
 }
