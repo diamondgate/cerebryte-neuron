@@ -72,8 +72,8 @@ export interface ReplayStore {
 export interface VerifierPolicy {
   /** 16 UUID bytes in RFC 9562 order. */
   readonly fleetId: Uint8Array;
-  /** Audiences this verifier answers to. */
-  readonly audiences: Iterable<string>;
+  /** Audiences this verifier answers to, each a token. */
+  readonly audiences: readonly string[] | ReadonlySet<string>;
   /** The suite floor from the verifier's roster. */
   readonly minimumSuite: number;
   /** Longest allowed expiry minus issued-at, in seconds, per object type. */
@@ -216,7 +216,22 @@ export class SignedObjectVerifier {
     if (this.#fleetId.length !== FLEET_ID_LENGTH) {
       throw new RangeError('verifier policy: fleet id is not 16 bytes');
     }
-    this.#audiences = new Set(policy.audiences);
+    const { audiences } = policy;
+    // A string is iterable too, and would become a set of its characters.
+    if (typeof audiences === 'string') {
+      throw new TypeError('verifier policy: audiences is a string, not a list of them');
+    }
+    this.#audiences = new Set(
+      Array.from(audiences, (audience) => {
+        if (typeof audience !== 'string') {
+          throw new TypeError('verifier policy: an audience is not a string');
+        }
+        if (!isToken(encoder.encode(audience))) {
+          throw new RangeError('verifier policy: an audience is not a token');
+        }
+        return audience;
+      }),
+    );
     const { minimumSuite } = policy;
     if (typeof minimumSuite !== 'number') {
       throw new TypeError('verifier policy: minimum suite is not a number');

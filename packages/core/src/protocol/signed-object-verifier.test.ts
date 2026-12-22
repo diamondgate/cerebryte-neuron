@@ -501,6 +501,24 @@ describe('SignedObjectVerifier setup', () => {
     expect(withFleet(Array.from(FLEET))).toThrow(TypeError);
   });
 
+  it('takes audiences as a list or a set of tokens, never as a string', async () => {
+    const withAudiences = (audiences: unknown) => () =>
+      new SignedObjectVerifier(
+        { ...policy, audiences: audiences as string[] },
+        new ManualClock(NOW),
+        new MemoryReplayStore(),
+      );
+    expect(withAudiences('worker-1')).toThrow(TypeError);
+    expect(withAudiences([1])).toThrow(TypeError);
+    expect(withAudiences(undefined)).toThrow(TypeError);
+    for (const audience of ['', 'worker 1', '\u00e9', 'a'.repeat(256)]) {
+      expect(withAudiences([audience])).toThrow(RangeError);
+    }
+    const { verify } = await setup({ policy: { audiences: new Set(['worker-1', 'worker-2']) } });
+    expect(await outcome(verify(await sign({ audience: 'worker-2' })))).toBe('accepted');
+    expect(await outcome(verify(await sign({ audience: 'w' })))).toBe('wrong_audience');
+  });
+
   it('refuses a directory holding a key twice, an id twice, or an id that is not a token', async () => {
     const k = await keys;
     const entry = { identityPublicKey: k.alice.publicKey, active: true };
