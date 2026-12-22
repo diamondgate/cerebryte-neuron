@@ -4,8 +4,9 @@
     "lib": ["ES2023"],
     "emitDeclarationOnly": true,
     "outDir": "dist",
-    "types": ["@cloudflare/vitest-plugin/types"]
+    "tsBuildInfoFile": "dist/tsconfig.tsbuildinfo",
+    "types": []
   },
-  "include": ["worker-configuration.d.ts", "src", "test", "vitest.config.ts"],
+  "include": ["worker-configuration.d.ts", "src"],
   "references": [{ "path": "../../packages/core" }]
 }

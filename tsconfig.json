@@ -3,6 +3,7 @@
   "references": [
     { "path": "packages/core" },
     { "path": "packages/core/tsconfig.test.json" },
-    { "path": "targets/cloudflare" }
+    { "path": "targets/cloudflare" },
+    { "path": "targets/cloudflare/tsconfig.test.json" }
   ]
 }
