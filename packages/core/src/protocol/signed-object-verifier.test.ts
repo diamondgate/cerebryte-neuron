@@ -424,6 +424,33 @@ describe('SignedObjectVerifier with inputs the caller changes', () => {
     expect(await outcome(result)).toBe('accepted');
   });
 
+  it('copies a Node Buffer, which is a Uint8Array', async () => {
+    const NodeBuffer = (globalThis as { Buffer?: { from(data: Uint8Array): Uint8Array } }).Buffer;
+    if (!NodeBuffer) throw new Error('core tests run on Node, which has Buffer');
+    const buffer = NodeBuffer.from(await sign());
+    const { verify } = await setup();
+    const result = verify(buffer);
+    buffer.fill(0);
+    expect(await outcome(result)).toBe('accepted');
+  });
+
+  // new Uint8Array(arrayBuffer) wraps rather than copies, so the caller could change the body
+  // between check and commit and have unchecked bytes committed.
+  it('refuses anything but a Uint8Array, such as an ArrayBuffer it could only wrap', async () => {
+    const object = await sign();
+    const { check, verify } = await setup();
+    const others = [
+      new Uint8Array(object).buffer,
+      new DataView(new Uint8Array(object).buffer),
+      new Uint16Array(object),
+      Array.from(object),
+    ];
+    for (const other of others) {
+      await expect(check(other as unknown as Uint8Array)).rejects.toThrow(TypeError);
+      await expect(verify(other as unknown as Uint8Array)).rejects.toThrow(TypeError);
+    }
+  });
+
   it('commits what it checked, not what the caller changed in the checked object', async () => {
     const object = await sign();
     const { check, verifier } = await setup();
@@ -462,15 +489,16 @@ describe('SignedObjectVerifier with inputs the caller changes', () => {
 });
 
 describe('SignedObjectVerifier setup', () => {
-  it('refuses a fleet id that is not 16 bytes', () => {
-    expect(
-      () =>
-        new SignedObjectVerifier(
-          { ...policy, fleetId: new Uint8Array(15) },
-          new ManualClock(NOW),
-          new MemoryReplayStore(),
-        ),
-    ).toThrow(RangeError);
+  it('refuses a fleet id that is not 16 bytes, or not a Uint8Array', () => {
+    const withFleet = (fleetId: unknown) => () =>
+      new SignedObjectVerifier(
+        { ...policy, fleetId: fleetId as Uint8Array },
+        new ManualClock(NOW),
+        new MemoryReplayStore(),
+      );
+    expect(withFleet(new Uint8Array(15))).toThrow(RangeError);
+    expect(withFleet(new Uint8Array(FLEET).buffer)).toThrow(TypeError);
+    expect(withFleet(Array.from(FLEET))).toThrow(TypeError);
   });
 
   it('refuses a directory holding a key twice, an id twice, or an id that is not a token', async () => {

@@ -71,6 +71,12 @@ describe('parseSignedObject with the vector object "valid"', () => {
     expect(reason(concat(valid, new Uint8Array(4096)))).toBe('malformed');
   });
 
+  it('refuses anything but a Uint8Array', () => {
+    for (const other of [new Uint8Array(valid).buffer, new Uint16Array(valid), Array.from(valid)]) {
+      expect(() => parseSignedObject(other as unknown as Uint8Array)).toThrow(TypeError);
+    }
+  });
+
   it('copies its input, and returns fields that share no bytes', () => {
     const input = new Uint8Array(valid);
     const object = parseSignedObject(input);

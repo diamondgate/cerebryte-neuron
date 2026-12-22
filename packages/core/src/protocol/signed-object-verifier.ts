@@ -15,6 +15,7 @@ import {
   type SignerReference,
   bytesEqual,
   concat,
+  copyBytes,
   encodeSignerReference,
   isToken,
   parseSignedObject,
@@ -211,10 +212,10 @@ export class SignedObjectVerifier {
   readonly #checked = new WeakMap<CheckedObject, CheckState>();
 
   constructor(policy: VerifierPolicy, clock: VerifierClock, replayStore: ReplayStore) {
-    if (policy.fleetId.length !== FLEET_ID_LENGTH) {
+    this.#fleetId = copyBytes(policy.fleetId, 'verifier policy: fleet id');
+    if (this.#fleetId.length !== FLEET_ID_LENGTH) {
       throw new RangeError('verifier policy: fleet id is not 16 bytes');
     }
-    this.#fleetId = new Uint8Array(policy.fleetId);
     this.#audiences = new Set(policy.audiences);
     const { minimumSuite } = policy;
     if (typeof minimumSuite !== 'number') {
@@ -249,7 +250,7 @@ export class SignedObjectVerifier {
   /** Every check, recording nothing. */
   async check(encoded: Uint8Array, options: CheckOptions): Promise<CheckedObject> {
     // Copied before the first await, so the bytes checked are the bytes committed.
-    const bytes = new Uint8Array(encoded);
+    const bytes = copyBytes(encoded, 'check: encoded object');
     const { expectedObjectType, signers } = options;
     if (!(signers instanceof SignerDirectory)) {
       throw new TypeError('check: signers is not a SignerDirectory');

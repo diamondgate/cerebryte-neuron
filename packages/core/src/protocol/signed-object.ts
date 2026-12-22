@@ -131,9 +131,10 @@ const malformed = () => new SignedObjectRejection('malformed');
  * version, and signature slots exactly as the protected header lists them. Throws
  * SignedObjectRejection, in the engine's order: framing (malformed), version floor, newer version,
  * rest of the header (malformed), then signer_list_mismatch. Every field is an independent copy.
+ * Anything but a Uint8Array is a TypeError: `new Uint8Array` would wrap an ArrayBuffer, not copy it.
  */
 export function parseSignedObject(data: Uint8Array): SignedObject {
-  const reader = new Reader(new Uint8Array(data));
+  const reader = new Reader(copyBytes(data, 'signed object'));
   const encodedHeader = reader.long();
   const bodyDigest = reader.bytes(DIGEST_LENGTH);
   const section = reader.long();
@@ -220,6 +221,12 @@ export function isToken(bytes: Uint8Array): boolean {
     bytes.length <= MAX_TOKEN_LENGTH &&
     bytes.every((byte) => byte >= 0x21 && byte <= 0x7e)
   );
+}
+
+/** A copy of `data`, which must be a Uint8Array (a Buffer is one). */
+export function copyBytes(data: Uint8Array, name: string): Uint8Array<ArrayBuffer> {
+  if (!(data instanceof Uint8Array)) throw new TypeError(`${name} is not a Uint8Array`);
+  return new Uint8Array(data);
 }
 
 export function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
