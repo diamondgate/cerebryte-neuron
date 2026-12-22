@@ -517,3 +517,92 @@ describe('SignedObjectVerifier setup', () => {
     expect(error).toBeInstanceOf(CompositeSignatureError);
   });
 });
+
+// Numeric inputs are bigints, or a u16 for the suite floor; anything else would apply no limit, so
+// it throws rather than refusing or accepting the object.
+describe('SignedObjectVerifier with numeric inputs out of type or range', () => {
+  it.each([undefined, NaN, 5, '5', -1n, 2n ** 64n])(
+    'throws for a highest epoch seen of %s',
+    async (value) => {
+      const { verifier, checkOptions } = await setup();
+      const result = verifier.check(await sign(), {
+        ...checkOptions,
+        highestEpochSeen: value as bigint,
+      });
+      await expect(result).rejects.toThrow(typeof value === 'bigint' ? RangeError : TypeError);
+    },
+  );
+
+  it('throws for signers that are not a SignerDirectory', async () => {
+    const { verifier, checkOptions } = await setup();
+    const k = await keys;
+    const lookalike = {
+      rosterVersion: 2n,
+      acceptedUnderDevelopmentKey: false,
+      entry: () => ({ identityPublicKey: k.alice.publicKey, active: true }),
+    } as unknown as SignerDirectory;
+    const result = verifier.check(await sign(), { ...checkOptions, signers: lookalike });
+    await expect(result).rejects.toThrow(TypeError);
+  });
+
+  it.each([NaN, 1, undefined, -1n, 2n ** 64n])(
+    'refuses a directory roster version of %s',
+    async (rosterVersion) => {
+      const init = await directoryInit({ rosterVersion: rosterVersion as bigint });
+      const error = typeof rosterVersion === 'bigint' ? RangeError : TypeError;
+      expect(() => new SignerDirectory(init)).toThrow(error);
+    },
+  );
+
+  it.each([Number(NOW) - 1, NaN, INT64_MIN - 1n, INT64_MAX + 1n])(
+    'refuses a signer expiry of %s',
+    async (expiresAt) => {
+      const k = await keys;
+      const init = await directoryInit({
+        signers: [
+          [
+            'alice',
+            { identityPublicKey: k.alice.publicKey, active: true, expiresAt: expiresAt as bigint },
+          ],
+        ],
+      });
+      const error = typeof expiresAt === 'bigint' ? RangeError : TypeError;
+      expect(() => new SignerDirectory(init)).toThrow(error);
+    },
+  );
+
+  const construct = (overrides: Record<string, unknown>) => () =>
+    new SignedObjectVerifier(
+      { ...policy, ...overrides } as VerifierPolicy,
+      new ManualClock(NOW),
+      new MemoryReplayStore(),
+    );
+
+  it.each([NaN, 1.5, -1, 65536, '1', 1n, undefined])(
+    'refuses a minimum suite of %s',
+    (minimumSuite) => {
+      expect(construct({ minimumSuite })).toThrow(
+        typeof minimumSuite === 'number' ? RangeError : TypeError,
+      );
+    },
+  );
+
+  it.each([NaN, 60, '60', -1n])('refuses a default maximum lifetime of %s', (seconds) => {
+    const error = typeof seconds === 'bigint' ? RangeError : TypeError;
+    expect(construct({ defaultMaximumLifetime: seconds })).toThrow(error);
+  });
+
+  it.each([
+    ['a NaN lifetime', [['job-spec', NaN]], TypeError],
+    ['a number lifetime', [['job-spec', 60]], TypeError],
+    ['a negative lifetime', [['job-spec', -1n]], RangeError],
+    ['an object type that is not a string', [[1, 60n]], TypeError],
+  ])('refuses maximum lifetimes with %s', (_, maximumLifetimes, error) => {
+    expect(construct({ maximumLifetimes })).toThrow(error);
+  });
+
+  it('accepts a lifetime of zero, which refuses every object as too long', async () => {
+    const { verify } = await setup({ policy: { defaultMaximumLifetime: 0n } });
+    expect(await outcome(verify(await sign()))).toBe('lifetime_too_long');
+  });
+});

@@ -33,6 +33,7 @@ const DEFAULT_MAXIMUM_LIFETIME = 86_400n;
 const INT64_MIN = -(2n ** 63n);
 const INT64_MAX = 2n ** 63n - 1n;
 const UINT64_MAX = 2n ** 64n - 1n;
+const UINT16_MAX = 0xffff;
 const FLEET_ID_LENGTH = 16;
 
 const encoder = new TextEncoder();
@@ -112,10 +113,12 @@ export class SignerDirectory {
   readonly #developmentKey: SignerDirectoryEntry | undefined;
 
   constructor(init: SignerDirectoryInit) {
-    if (init.rosterVersion < 0n || init.rosterVersion > UINT64_MAX) {
-      throw new RangeError('signer directory: roster version is not a u64');
-    }
-    this.rosterVersion = init.rosterVersion;
+    this.rosterVersion = bigIntIn(
+      init.rosterVersion,
+      0n,
+      UINT64_MAX,
+      'signer directory: roster version',
+    );
     this.acceptedUnderDevelopmentKey = init.acceptedUnderDevelopmentKey === true;
     const keys = new Set<string>();
     const distinct = (key: Uint8Array) => {
@@ -127,9 +130,8 @@ export class SignerDirectory {
     };
     const copy = (entry: SignerDirectoryEntry): SignerDirectoryEntry => {
       const { identityPublicKey, presencePublicKey, expiresAt } = entry;
-      if (expiresAt !== undefined && (expiresAt < INT64_MIN || expiresAt > INT64_MAX)) {
-        throw new RangeError('signer directory: expiry is not an i64');
-      }
+      if (expiresAt !== undefined)
+        bigIntIn(expiresAt, INT64_MIN, INT64_MAX, 'signer directory: expiry');
       return {
         active: entry.active === true,
         ...(expiresAt !== undefined && { expiresAt }),
@@ -214,9 +216,27 @@ export class SignedObjectVerifier {
     }
     this.#fleetId = new Uint8Array(policy.fleetId);
     this.#audiences = new Set(policy.audiences);
-    this.#minimumSuite = policy.minimumSuite;
-    this.#maximumLifetimes = new Map(policy.maximumLifetimes ?? []);
-    this.#defaultMaximumLifetime = policy.defaultMaximumLifetime ?? DEFAULT_MAXIMUM_LIFETIME;
+    const { minimumSuite } = policy;
+    if (typeof minimumSuite !== 'number') {
+      throw new TypeError('verifier policy: minimum suite is not a number');
+    }
+    if (!Number.isInteger(minimumSuite) || minimumSuite < 0 || minimumSuite > UINT16_MAX) {
+      throw new RangeError('verifier policy: minimum suite is not a u16');
+    }
+    this.#minimumSuite = minimumSuite;
+    const lifetime = (seconds: unknown) =>
+      bigIntIn(seconds, 0n, undefined, 'verifier policy: maximum lifetime');
+    this.#maximumLifetimes = new Map(
+      Array.from(policy.maximumLifetimes ?? [], ([objectType, seconds]) => {
+        if (typeof objectType !== 'string') {
+          throw new TypeError('verifier policy: an object type is not a string');
+        }
+        return [objectType, lifetime(seconds)];
+      }),
+    );
+    this.#defaultMaximumLifetime = lifetime(
+      policy.defaultMaximumLifetime ?? DEFAULT_MAXIMUM_LIFETIME,
+    );
     this.#clock = clock;
     this.#replayStore = replayStore;
   }
@@ -230,7 +250,16 @@ export class SignedObjectVerifier {
   async check(encoded: Uint8Array, options: CheckOptions): Promise<CheckedObject> {
     // Copied before the first await, so the bytes checked are the bytes committed.
     const bytes = new Uint8Array(encoded);
-    const { expectedObjectType, signers, highestEpochSeen } = options;
+    const { expectedObjectType, signers } = options;
+    if (!(signers instanceof SignerDirectory)) {
+      throw new TypeError('check: signers is not a SignerDirectory');
+    }
+    const highestEpochSeen = bigIntIn(
+      options.highestEpochSeen,
+      0n,
+      UINT64_MAX,
+      'check: highest epoch seen',
+    );
     const object = parseSignedObject(bytes);
     const { header } = object;
     const now = wholeSeconds(this.#clock.now());
@@ -390,6 +419,23 @@ async function replayStoreCall(call: () => Promise<boolean>): Promise<boolean> {
   }
   if (typeof answer !== 'boolean') throw reject('replay_store_unavailable');
   return answer;
+}
+
+/**
+ * A bigint in [minimum, maximum]. Anything else is the caller's fault, not the object's, so it throws
+ * a TypeError or RangeError instead of applying no limit.
+ */
+function bigIntIn(
+  value: unknown,
+  minimum: bigint,
+  maximum: bigint | undefined,
+  name: string,
+): bigint {
+  if (typeof value !== 'bigint') throw new TypeError(`${name} is not a bigint`);
+  if (value < minimum || (maximum !== undefined && value > maximum)) {
+    throw new RangeError(`${name} is out of range`);
+  }
+  return value;
 }
 
 /**
