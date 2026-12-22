@@ -248,19 +248,27 @@ function refuse(c: EdgeContext, reason: EdgeReason, allow?: string): Response {
   return problem(reason, allow);
 }
 
-/** Counts an answered request, every label from the catalogue's closed sets: nothing it sent. */
+/**
+ * Counts an answered request, every label from the catalogue's closed sets: nothing it sent. Its
+ * samples come first, then the request as one record, for a sink that keeps one per request.
+ */
 function record(sink: MetricsSink, c: EdgeContext, seconds: number): void {
   const operation = c.get('operation');
-  const status = String(c.res.status);
-  sink.increment(edgeRequestsTotal, {
-    operation,
-    status: (edgeStatuses as readonly string[]).includes(status) ? status : 'other',
-  });
+  const code = String(c.res.status);
+  const status = (edgeStatuses as readonly string[]).includes(code) ? code : 'other';
+  sink.increment(edgeRequestsTotal, { operation, status });
   const reason = c.get('reason');
   if (reason !== undefined) sink.increment(edgeRejectsTotal, { operation, reason });
   sink.observe(edgeRequestSeconds, seconds, { operation });
   const bytes = c.get('bodyBytes');
   if (bytes !== undefined) sink.increment(edgeBodyBytesTotal, { operation }, bytes);
+  sink.request?.({
+    operation,
+    status,
+    ...(reason === undefined ? {} : { reason }),
+    seconds,
+    bodyBytes: bytes ?? 0,
+  });
 }
 
 async function openSession(c: EdgeContext): Promise<Response> {

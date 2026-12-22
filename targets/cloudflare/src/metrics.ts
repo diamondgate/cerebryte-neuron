@@ -1,44 +1,69 @@
-// Neuron's metrics on Cloudflare: every sample is one data point of Workers Analytics Engine,
-// written through the NEURON_METRICS binding (cerebryte-neuron#1, "Cloudflare only"). Analytics
-// Engine keeps each data point, so its SQL API sums and counts them; the in-memory registry and its
-// encoders are for the generic binary.
+// Neuron's metrics on Cloudflare: every answered request is one data point of Workers Analytics
+// Engine, written through the NEURON_METRICS binding (cerebryte-neuron#1, "Cloudflare only"). One
+// point per request, never one per sample, so what an unauthenticated caller can make the Worker
+// write is bounded by its requests. The in-memory registry and its encoders are for the generic
+// binary.
 //
-// One data point per sample, and nothing else:
+// One data point per answered request, and nothing else:
 //
-//   index1            the family's exported name, such as `neuron_edge_requests_total`; Analytics
-//                     Engine samples by it, so each family is sampled on its own
-//   blob1, blob2, ... the sample's label values, in the order the catalogue declares the family's
-//                     labels: edge_requests_total is operation, status; edge_rejects_total
-//                     operation, reason; edge_request_seconds and edge_body_bytes_total operation
-//   double1           the value: a counter's increment, or a duration's seconds
+//   index1   the operation (health, openapi, responder, hello, frame or not_found); Analytics
+//            Engine samples by it, so each operation is sampled on its own
+//   blob1    the operation
+//   blob2    the status: the code the edge answered (200, 400, 403, 404, 405, 413, 415, 500 or
+//            503), or other
+//   blob3    the reason the edge refused it, or "" when it did not
+//   double1  1, the request
+//   double2  the seconds the edge took to answer
+//   double3  the body bytes read, 0 when none were
 //
-// A count is `SUM(_sample_interval * double1)`, and a duration's count `SUM(_sample_interval)`.
-// Every label value is one of the catalogue's closed set, so no fleet id, address, path or body
-// is ever written; the time of each data point is Analytics Engine's own. A sample that does not
-// fit its family, or is of a family not in Neuron's catalogue, is dropped unwritten, as the
-// registry drops it; Analytics Engine has no count of what was dropped.
+// The edge's families read from it as, over `neuron_metrics`:
+//
+//   edge_requests_total     SUM(_sample_interval * double1) ... GROUP BY blob1, blob2
+//   edge_rejects_total      SUM(_sample_interval * double1) ... WHERE blob3 != '' GROUP BY blob1, blob3
+//   edge_request_seconds    SUM(_sample_interval * double2), its count SUM(_sample_interval * double1)
+//   edge_body_bytes_total   SUM(_sample_interval * double3) ... GROUP BY blob1
+//
+// Every value is one of the catalogue's closed sets or a number, so no fleet id, address, path or
+// body is ever written; the time of each point is Analytics Engine's own. A request whose record
+// does not fit the edge's families is dropped unwritten, as the registry drops a sample;
+// Analytics Engine has no count of what was dropped. Samples recorded one by one are not written:
+// a family recorded outside a request reaches Analytics Engine only once this sink maps it.
 import {
+  type AnsweredRequest,
   discardMetrics,
+  edgeBodyBytesTotal,
+  edgeRejectsTotal,
+  edgeRequestSeconds,
+  edgeRequestsTotal,
   fitSample,
-  type MetricFamily,
-  type MetricKind,
-  type MetricLabels,
   type MetricsSink,
-  neuronCatalogue,
 } from '@cerebryte-neuron/core';
-
-const catalogue: ReadonlySet<MetricFamily> = new Set(neuronCatalogue);
 
 /** A sink writing to `dataset`, or one that records nothing when the deployment binds none. */
 export function analyticsEngineSink(dataset: AnalyticsEngineDataset | undefined): MetricsSink {
   if (!dataset) return discardMetrics;
-  const write = (family: MetricFamily, kind: MetricKind, labels: MetricLabels, value: number) => {
-    const blobs = catalogue.has(family) ? fitSample(family, kind, labels, value) : undefined;
-    if (!blobs) return;
-    dataset.writeDataPoint({ indexes: [family.exportedName], blobs: [...blobs], doubles: [value] });
-  };
   return {
-    increment: (family, labels, amount = 1) => write(family, 'counter', labels, amount),
-    observe: (family, seconds, labels) => write(family, 'summary', labels, seconds),
+    increment: () => undefined,
+    observe: () => undefined,
+    request: (answered) => {
+      if (!fits(answered)) return;
+      const { operation, status, reason = '', seconds, bodyBytes } = answered;
+      dataset.writeDataPoint({
+        indexes: [operation],
+        blobs: [operation, status, reason],
+        doubles: [1, seconds, bodyBytes],
+      });
+    },
   };
+}
+
+/** Whether the record is one the edge's families take, each value in its closed set. */
+function fits({ operation, status, reason, seconds, bodyBytes }: AnsweredRequest): boolean {
+  return (
+    fitSample(edgeRequestsTotal, 'counter', { operation, status }, 1) !== undefined &&
+    (reason === undefined ||
+      fitSample(edgeRejectsTotal, 'counter', { operation, reason }, 1) !== undefined) &&
+    fitSample(edgeRequestSeconds, 'summary', { operation }, seconds) !== undefined &&
+    fitSample(edgeBodyBytesTotal, 'counter', { operation }, bodyBytes) !== undefined
+  );
 }

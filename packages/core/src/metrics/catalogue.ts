@@ -61,6 +61,21 @@ export const edgeBodyBytesTotal = defineFamily(
   { unit: 'bytes', labels: { operation: edgeOperations } },
 );
 
+/**
+ * One answered request, as the edge's families count it, for a sink that keeps a record per
+ * request rather than per sample. Every value is from the families' closed sets.
+ */
+export interface AnsweredRequest {
+  readonly operation: EdgeOperation;
+  /** One of edgeStatuses. */
+  readonly status: string;
+  /** Why the edge refused it; absent when it did not. */
+  readonly reason?: EdgeReason;
+  readonly seconds: number;
+  /** The body bytes read; 0 when none were. */
+  readonly bodyBytes: number;
+}
+
 /** Neuron's catalogue, besides the registry's own bookkeeping families. */
 export const neuronCatalogue = [
   edgeRequestsTotal,

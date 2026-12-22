@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AnsweredRequest } from './catalogue.js';
 import { defineFamily } from './family.js';
 import { discardMetrics, guardedSink, type MetricsSink } from './sink.js';
 
 const requests = defineFamily('requests_total', 'counter', 'Requests.');
 const seconds = defineFamily('request_seconds', 'summary', 'Requests.', { unit: 'seconds' });
+const answered: AnsweredRequest = { operation: 'health', status: '200', seconds: 0, bodyBytes: 0 };
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -19,17 +21,24 @@ describe('discardMetrics', () => {
 });
 
 describe('guardedSink', () => {
-  it('passes every sample on as given', () => {
-    const sink = { increment: vi.fn(), observe: vi.fn() } satisfies MetricsSink;
+  it('passes every sample and request on as given', () => {
+    const sink = { increment: vi.fn(), observe: vi.fn(), request: vi.fn() } satisfies MetricsSink;
     const guarded = guardedSink(sink);
     guarded.increment(requests, {});
     guarded.increment(requests, {}, 3);
     guarded.observe(seconds, 0.5, {});
+    guarded.request?.(answered);
     expect(sink.increment.mock.calls).toStrictEqual([
       [requests, {}, undefined],
       [requests, {}, 3],
     ]);
     expect(sink.observe.mock.calls).toStrictEqual([[seconds, 0.5, {}]]);
+    expect(sink.request.mock.calls).toStrictEqual([[answered]]);
+  });
+
+  it('takes a request for a sink that keeps none', () => {
+    const guarded = guardedSink({ increment: vi.fn(), observe: vi.fn() });
+    expect(() => guarded.request?.(answered)).not.toThrow();
   });
 
   it('drops a sample whose sink throws, logging the first failure by its name alone', () => {
@@ -37,10 +46,11 @@ describe('guardedSink', () => {
     const fail = () => {
       throw new TypeError('MARKER-7f3a in the message');
     };
-    const guarded = guardedSink({ increment: fail, observe: fail });
+    const guarded = guardedSink({ increment: fail, observe: fail, request: fail });
     expect(() => {
       guarded.increment(requests, {});
       guarded.observe(seconds, 1, {});
+      guarded.request?.(answered);
       guarded.increment(requests, {});
     }).not.toThrow();
     expect(log.mock.calls).toStrictEqual([['neuron_metrics_sink_error', 'TypeError']]);

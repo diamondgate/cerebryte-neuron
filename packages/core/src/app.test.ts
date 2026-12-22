@@ -891,12 +891,42 @@ describe("the edge's metrics", () => {
     }
   });
 
+  it('hands a sink that keeps one record per request each answer once, after its samples', async () => {
+    const records: unknown[] = [];
+    const sink: MetricsSink = {
+      increment: () => records.push('sample'),
+      observe: () => records.push('sample'),
+      request: ({ seconds, ...answered }) => {
+        expect(Number.isFinite(seconds) && seconds >= 0).toBe(true);
+        records.push(answered);
+      },
+    };
+    const app = createApp(config, sink);
+    await app.request(posting(sessions(FLEET), SIGNED_OBJECT, hello));
+    await app.request(request('/health'));
+    await app.request(request(responder(UNLISTED)));
+    expect(records).toStrictEqual([
+      'sample',
+      'sample',
+      'sample',
+      'sample',
+      { operation: 'hello', status: '503', reason: 'fleet_link_down', bodyBytes: hello.length },
+      'sample',
+      'sample',
+      { operation: 'health', status: '200', bodyBytes: 0 },
+      'sample',
+      'sample',
+      'sample',
+      { operation: 'not_found', status: '404', reason: 'not_found', bodyBytes: 0 },
+    ]);
+  });
+
   it('answers exactly the same when its sink fails', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const fail = () => {
       throw new Error('MARKER-7f3a');
     };
-    const failing = createApp(config, { increment: fail, observe: fail });
+    const failing = createApp(config, { increment: fail, observe: fail, request: fail });
     const counting = createApp(config, new MetricRegistry(neuronCatalogue, 0));
     for (const make of [
       () => request('/health'),

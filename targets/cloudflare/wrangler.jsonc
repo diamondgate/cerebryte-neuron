@@ -9,8 +9,8 @@
   "workers_dev": false,
   "preview_urls": false,
   "observability": { "enabled": true },
-  // Neuron's metrics, one Analytics Engine data point per sample (src/metrics.ts gives the
-  // mapping). The dataset is made on its first write; without this binding the Worker still
+  // Neuron's metrics, one Analytics Engine data point per answered request (src/metrics.ts gives
+  // the mapping). The dataset is made on its first write; without this binding the Worker still
   // serves, and records no metrics.
   "analytics_engine_datasets": [{ "binding": "NEURON_METRICS", "dataset": "neuron_metrics" }],
   "vars": {
