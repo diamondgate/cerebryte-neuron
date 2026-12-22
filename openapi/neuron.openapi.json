@@ -130,7 +130,7 @@
         },
         "responses": {
           "400": {
-            "description": "`body_unreadable`: The body could not be read, or its `Content-Length` is not a length.\n\n`malformed`: The body is not a signed object (the engine's docs/spec/signed-object.md).\n\n`protocol_version_below_floor`: The signed object's protocol version is below the floor.\n\n`unsupported_protocol_version`: The signed object's protocol version is newer than known.\n\n`signer_list_mismatch`: The signature slots are not the protected header's signer list.\n\n`unexpected_object_type`: The signed object is not a `session-hello`.",
+            "description": "`body_unreadable`: The body could not be read, its `Content-Length` is not a length, or it ended short of that length.\n\n`malformed`: The body is not a signed object (the engine's docs/spec/signed-object.md).\n\n`protocol_version_below_floor`: The signed object's protocol version is below the floor.\n\n`unsupported_protocol_version`: The signed object's protocol version is newer than known.\n\n`signer_list_mismatch`: The signature slots are not the protected header's signer list.\n\n`unexpected_object_type`: The signed object is not a `session-hello`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -188,7 +188,7 @@
             }
           },
           "413": {
-            "description": "`body_too_large`: The body is longer than the operation takes; it was not read past that.",
+            "description": "`body_too_large`: The body is longer than the operation takes, or than its `Content-Length`; it was not read past that.",
             "content": {
               "application/json": {
                 "schema": {
@@ -282,7 +282,7 @@
         },
         "responses": {
           "400": {
-            "description": "`body_unreadable`: The body could not be read, or its `Content-Length` is not a length.\n\n`malformed_frame`: The body is not a session frame (the engine's docs/spec/session.md, \"Frames\").",
+            "description": "`body_unreadable`: The body could not be read, its `Content-Length` is not a length, or it ended short of that length.\n\n`malformed_frame`: The body is not a session frame (the engine's docs/spec/session.md, \"Frames\").",
             "content": {
               "application/json": {
                 "schema": {
@@ -316,7 +316,7 @@
             }
           },
           "413": {
-            "description": "`body_too_large`: The body is longer than the operation takes; it was not read past that.",
+            "description": "`body_too_large`: The body is longer than the operation takes, or than its `Content-Length`; it was not read past that.",
             "content": {
               "application/json": {
                 "schema": {

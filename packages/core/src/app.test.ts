@@ -62,6 +62,16 @@ function countedBody(chunk: number, chunks: number) {
   return { counter, stream };
 }
 
+/** A finish frame holding the largest plaintext: exactly the largest frame. */
+function largestFrame(): Uint8Array<ArrayBuffer> {
+  const data = new Uint8Array(MAXIMUM_FRAME);
+  const view = new DataView(data.buffer);
+  data.set([0, 1, 1]);
+  view.setUint32(23, 1120);
+  view.setUint32(23 + 4 + 1120, MAXIMUM_FRAME - (23 + 4 + 1120 + 4));
+  return data;
+}
+
 /** A body that never arrives: a test that reads it never finishes. */
 const stalledBody = () =>
   new ReadableStream<Uint8Array>({ pull: () => new Promise<void>(() => undefined) });
@@ -306,16 +316,58 @@ describe('the edge, for a served fleet', () => {
       await expectProblem(res, 503, 'fleet_link_down');
     });
 
-    it('takes a valid body streamed in small chunks', async () => {
-      const stream = new ReadableStream<Uint8Array>({
+    /** `body` in chunks of `size` bytes, without a Content-Length unless `headers` give one. */
+    const chunked = (body: Uint8Array, size: number) =>
+      new ReadableStream<Uint8Array>({
         start(controller) {
-          for (let offset = 0; offset < valid.length; offset += 7) {
-            controller.enqueue(valid.slice(offset, offset + 7));
+          for (let offset = 0; offset < body.length; offset += size) {
+            controller.enqueue(body.slice(offset, offset + size));
           }
           controller.close();
         },
       });
-      await expectProblem(await streamed(path, type, stream), 503, 'fleet_link_down');
+    const declaring = (length: number) => ({ 'content-length': String(length) });
+    const invalid = valid.slice(0, valid.length - 1024);
+
+    it.each([
+      ['in small chunks', 7],
+      ['in one chunk', valid.length],
+    ])('takes a valid body streamed %s, declared or not', async (_, size) => {
+      const res = await streamed(path, type, chunked(valid, size));
+      await expectProblem(res, 503, 'fleet_link_down');
+      const declared = await streamed(path, type, chunked(valid, size), declaring(valid.length));
+      await expectProblem(declared, 503, 'fleet_link_down');
+    });
+
+    it('refuses an invalid body streamed in chunks the same, declared or not', async () => {
+      const reason = type === SIGNED_OBJECT ? 'malformed' : 'malformed_frame';
+      await expectProblem(await streamed(path, type, chunked(invalid, 7)), 400, reason);
+      const declared = await streamed(path, type, chunked(invalid, 7), declaring(invalid.length));
+      await expectProblem(declared, 400, reason);
+    });
+
+    it.each([1, 7, valid.length])(
+      'refuses a body longer than it declares, in chunks of %i, with 413 body_too_large',
+      async (size) => {
+        const res = await streamed(path, type, chunked(valid, size), declaring(valid.length - 1));
+        await expectProblem(res, 413, 'body_too_large');
+      },
+    );
+
+    it.each([1, 7, valid.length])(
+      'refuses a body shorter than it declares, in chunks of %i, with 400 body_unreadable',
+      async (size) => {
+        const res = await streamed(path, type, chunked(valid, size), declaring(valid.length + 1));
+        await expectProblem(res, 400, 'body_unreadable');
+      },
+    );
+
+    it('refuses a declared length without a body with 400 body_unreadable', async () => {
+      const res = await app.request(path, {
+        method: 'POST',
+        headers: { 'content-type': type, ...declaring(16) },
+      });
+      await expectProblem(res, 400, 'body_unreadable');
     });
 
     it('never echoes what the request sent', async () => {
@@ -354,7 +406,7 @@ describe('POST /v1/fleets/{fleetId}/sessions', () => {
     expect(counter.cancelled).toBe(true);
   });
 
-  it('keeps the bound for a body longer than it declares', async () => {
+  it('refuses a body far longer than it declares, without reading it all', async () => {
     const { stream } = countedBody(1024, (2 * MAXIMUM_HELLO) / 1024);
     const res = await streamed(path, SIGNED_OBJECT, stream, { 'content-length': '10' });
     await expectProblem(res, 413, 'body_too_large');
@@ -452,6 +504,41 @@ describe('POST /v1/fleets/{fleetId}/sessions/frames', () => {
     await expectProblem(await streamed(path, SESSION_FRAME, stream), 413, 'body_too_large');
     expect(counter.pulls).toBeLessThanOrEqual(Math.ceil(MAXIMUM_FRAME / chunk) + 2);
     expect(counter.cancelled).toBe(true);
+  });
+
+  it('holds a frame of the largest size once, declared or not', async () => {
+    // Every buffer of a megabyte or more made with `new Uint8Array` while the request is answered:
+    // the edge's own, and any copy of it. Chunks of 64 KiB are below the threshold.
+    const largest = largestFrame();
+    for (const headers of [{ 'content-length': String(MAXIMUM_FRAME) }, {}]) {
+      const sizes: number[] = [];
+      const Real = Uint8Array;
+      vi.stubGlobal(
+        'Uint8Array',
+        new Proxy(Real, {
+          construct(target, args, newTarget) {
+            const array = Reflect.construct(target, args, newTarget) as Uint8Array;
+            if (array.length >= 1 << 20) sizes.push(array.length);
+            return array;
+          },
+        }),
+      );
+      try {
+        let offset = 0;
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (offset >= largest.length) return controller.close();
+            controller.enqueue(largest.slice(offset, offset + 64 * 1024));
+            offset += 64 * 1024;
+          },
+        });
+        const res = await streamed(path, SESSION_FRAME, stream, headers);
+        await expectProblem(res, 503, 'fleet_link_down');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+      expect(sizes).toStrictEqual([MAXIMUM_FRAME]);
+    }
   });
 
   it(`reads a body of ${MAXIMUM_FRAME} bytes, and refuses one more with 413 body_too_large`, async () => {

@@ -15,7 +15,7 @@ import { type EdgeReason, problem, problemResponses } from './problem.js';
 import { toHex } from './protocol/bytes.js';
 import {
   exceedsMaximumFrameLength,
-  parseSessionFrame,
+  parseOwnedSessionFrame,
   SessionFrameError,
 } from './protocol/session-frame.js';
 import { parseSignedObject, SignedObjectRejection } from './protocol/signed-object.js';
@@ -210,7 +210,8 @@ async function exchangeFrame(c: EdgeContext): Promise<Response> {
   const body = await readBody(c.req.raw, SESSION_FRAME, exceedsMaximumFrameLength);
   if (typeof body === 'string') return problem(body);
   try {
-    parseSessionFrame(body);
+    // The body is the edge's own buffer, so it is parsed in place rather than copied again.
+    parseOwnedSessionFrame(body);
   } catch (error) {
     if (error instanceof SessionFrameError) return problem(error.reason);
     throw error;
@@ -220,8 +221,11 @@ async function exchangeFrame(c: EdgeContext): Promise<Response> {
 
 /**
  * The request's body, once its media type is `mediaType`, or the reason it is refused. A declared
- * length that `tooLong` refuses is refused before anything is read; a body without one is read
- * only until it grows past what `tooLong` allows.
+ * length that `tooLong` refuses is refused before anything is read. A declared length within the
+ * bound is read into one buffer of exactly that size, and a body that runs past it or ends short
+ * of it is refused, so the body is held once. A body without one is read only until it grows past
+ * what `tooLong` allows, and its chunks are joined once at the end, when they and the join are
+ * briefly held together. The buffer returned is the edge's alone.
  */
 async function readBody(
   request: Request,
@@ -231,24 +235,28 @@ async function readBody(
   if (!hasMediaType(request.headers.get('content-type'), mediaType)) {
     return 'unsupported_media_type';
   }
-  const declared = request.headers.get('content-length');
-  if (declared !== null) {
-    if (!/^[0-9]+$/.test(declared)) return 'body_unreadable';
-    const length = Number(declared);
-    if (!Number.isSafeInteger(length) || tooLong(length)) return 'body_too_large';
+  const header = request.headers.get('content-length');
+  let declared: number | null = null;
+  if (header !== null) {
+    if (!/^[0-9]+$/.test(header)) return 'body_unreadable';
+    declared = Number(header);
+    if (!Number.isSafeInteger(declared) || tooLong(declared)) return 'body_too_large';
   }
-  if (!request.body) return new Uint8Array(0);
-  const reader = request.body.getReader();
+  if (!request.body) return declared ? 'body_unreadable' : new Uint8Array(0);
+  const buffer = declared === null ? null : new Uint8Array(declared);
   const chunks: Uint8Array[] = [];
   let length = 0;
+  const reader = request.body.getReader();
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       if (!(value instanceof Uint8Array)) return 'body_unreadable';
-      length += value.length;
-      if (tooLong(length)) return 'body_too_large';
-      chunks.push(value);
+      const end = length + value.length;
+      if (buffer ? end > buffer.length : tooLong(end)) return 'body_too_large';
+      if (buffer) buffer.set(value, length);
+      else chunks.push(value);
+      length = end;
     }
   } catch {
     return 'body_unreadable';
@@ -256,6 +264,14 @@ async function readBody(
     // Stops a body refused part way, and releases a finished one; neither can fail the answer.
     reader.cancel().catch(() => undefined);
   }
+  if (buffer) return length === buffer.length ? buffer : 'body_unreadable';
+  return join(chunks, length);
+}
+
+/** The chunks as one buffer: the chunk itself when there is only one. */
+function join(chunks: Uint8Array[], length: number): Uint8Array {
+  const [first] = chunks;
+  if (first && chunks.length === 1) return first;
   const body = new Uint8Array(length);
   let offset = 0;
   for (const chunk of chunks) {

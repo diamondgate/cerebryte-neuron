@@ -126,6 +126,41 @@ describe('worker', () => {
     await expectProblem(res, 413, 'body_too_large');
   });
 
+  describe('a frame streamed with a declared length', () => {
+    const valid = object('finish');
+    const chunked = () =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let offset = 0; offset < valid.length; offset += 1000) {
+            controller.enqueue(valid.slice(offset, offset + 1000));
+          }
+          controller.close();
+        },
+      });
+    const send = (length: number) =>
+      post(`/v1/fleets/${FLEET}/sessions/frames`, SESSION_FRAME, chunked(), {
+        'content-length': String(length),
+      });
+
+    it('is answered as without one when the length is right', async () => {
+      await expectProblem(await send(valid.length), 503, 'fleet_link_down');
+      const undeclared = await post(
+        `/v1/fleets/${FLEET}/sessions/frames`,
+        SESSION_FRAME,
+        chunked(),
+      );
+      await expectProblem(undeclared, 503, 'fleet_link_down');
+    });
+
+    it('is refused with 413 body_too_large when longer than declared', async () => {
+      await expectProblem(await send(valid.length - 1), 413, 'body_too_large');
+    });
+
+    it('is refused with 400 body_unreadable when shorter than declared', async () => {
+      await expectProblem(await send(valid.length + 1), 400, 'body_unreadable');
+    });
+  });
+
   it('stops reading a streamed frame once it passes the bound', async () => {
     const chunk = 64 * 1024;
     const { counter, stream } = countedBody(chunk);

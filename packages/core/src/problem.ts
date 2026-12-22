@@ -10,8 +10,14 @@ export const edgeProblems = {
   not_found: [404, 'The path is not one Neuron serves, or names a fleet it does not serve.'],
   method_not_allowed: [405, 'The path does not take this method; `Allow` lists the one it takes.'],
   unsupported_media_type: [415, "The body's `Content-Type` is not the operation's media type."],
-  body_too_large: [413, 'The body is longer than the operation takes; it was not read past that.'],
-  body_unreadable: [400, 'The body could not be read, or its `Content-Length` is not a length.'],
+  body_too_large: [
+    413,
+    'The body is longer than the operation takes, or than its `Content-Length`; it was not read past that.',
+  ],
+  body_unreadable: [
+    400,
+    'The body could not be read, its `Content-Length` is not a length, or it ended short of that length.',
+  ],
   malformed: [400, "The body is not a signed object (the engine's docs/spec/signed-object.md)."],
   protocol_version_below_floor: [400, "The signed object's protocol version is below the floor."],
   unsupported_protocol_version: [400, "The signed object's protocol version is newer than known."],
