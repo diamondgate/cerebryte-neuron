@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  # Cancel superseded PR runs; never cancel a run on main.
+  # One group per PR, superseded PR runs cancelled; every main commit gets its own run.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -22,54 +22,44 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
 
-      # The job always runs and reports, so it can be a required check; it skips
-      # the build when a pull request changes nothing but Markdown.
+      # The job always runs and reports, so it can be a required check. A pull
+      # request that changes only Markdown skips the code checks; formatting,
+      # which covers Markdown, always runs.
       - name: Decide whether code changed
         id: scope
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git diff --name-only "$BASE_SHA" HEAD | grep -qvE '\.md$'; then
+          # HEAD is the PR merge commit and HEAD^1 its base. --no-renames lists a
+          # rename's old path too, so code renamed to .md still counts as code. A git
+          # error fails the step instead of skipping the build.
+          changed=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          if [ -z "$changed" ] || grep -qvE '\.md$' <<< "$changed"; then
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
             echo "code=false" >> "$GITHUB_OUTPUT"
-            echo "Only Markdown changed; skipping the build." >> "$GITHUB_STEP_SUMMARY"
+            echo "Only Markdown changed; skipping typecheck, lint, tests and the bundle." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - if: steps.scope.outputs.code == 'true'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
 
-      # Retry only on registry transport errors, so an outage heals but a real
-      # failure (bad lockfile, failed script) fails at once.
       - name: Install
-        if: steps.scope.outputs.code == 'true'
-        run: |
-          for attempt in 1 2 3; do
-            if npm ci 2> npm-ci.err; then
-              exit 0
-            fi
-            cat npm-ci.err >&2
-            if ! grep -qE 'ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ECONNREFUSED|FETCH_ERROR|socket hang up|50[234]' npm-ci.err; then
-              exit 1
-            fi
-            echo "npm ci hit a transport error (attempt $attempt); retrying in $((attempt * 15)) s" >&2
-            sleep $((attempt * 15))
-          done
-          exit 1
+        run: .github/scripts/npm-retry.sh ci
 
       - name: Verify registry signatures
-        if: steps.scope.outputs.code == 'true'
-        run: npm audit signatures
+        run: .github/scripts/npm-retry.sh audit signatures
+
+      - name: Format
+        run: npm run format:check
 
       - name: Worker types are current
         if: steps.scope.outputs.code == 'true'
@@ -83,10 +73,10 @@ jobs:
         if: steps.scope.outputs.code == 'true'
         run: npm run lint
 
-      - name: Format
-        if: steps.scope.outputs.code == 'true'
-        run: npm run format:check
-
       - name: Test
         if: steps.scope.outputs.code == 'true'
         run: npm test
+
+      - name: Worker bundles from source
+        if: steps.scope.outputs.code == 'true'
+        run: npm run bundle:check --workspace @cerebryte-neuron/target-cloudflare
