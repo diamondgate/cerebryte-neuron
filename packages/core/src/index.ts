@@ -1,4 +1,4 @@
-export { createApp } from './app.js';
+export { createApp, openApiDocument } from './app.js';
 export { CompositeSignatureError, verifyCompositeSignature } from './crypto/composite.js';
 export {
   contentHash,

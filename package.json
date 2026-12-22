@@ -16,7 +16,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",
-    "spec:check": "node scripts/check-engine-spec.mjs"
+    "spec:check": "node scripts/check-engine-spec.mjs",
+    "openapi:write": "tsc -b && node scripts/write-openapi.mjs && prettier --write openapi"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

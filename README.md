@@ -32,6 +32,8 @@ npm run bundle:check --workspace @cerebryte-neuron/target-cloudflare   # the Wor
 
 CI runs all of these. After changing `targets/cloudflare/wrangler.jsonc` or bumping wrangler, regenerate the Worker types with `npm run types --workspace @cerebryte-neuron/target-cloudflare` and commit `worker-configuration.d.ts`.
 
+The API is OpenAPI-first: `openapi/neuron.openapi.json` is the committed document the app serves at `/openapi.json`, and `npm test` fails when the two differ. After changing a route, run `npm run openapi:write` and commit the result.
+
 The engine's protocol test vectors are vendored in `spec/engine/`, pinned to an engine commit; move the pin with `node scripts/sync-engine-spec.mjs <commit>`.
 
 The Worker bundles and tests `packages/core` from its TypeScript source, so neither needs a build first; `npm run typecheck` builds `dist/` for consumers that need compiled output.
