@@ -8,14 +8,17 @@
   "compatibility_flags": ["webcrypto_modern_algorithms"],
   "workers_dev": false,
   "preview_urls": false,
-  // Cloudflare's per-request invocation logs are off: each would keep the request URL, the
-  // request headers (including the client's IP address) and selected request properties. Traces,
-  // Issues and Logpush stay off for the same reason, and query strings are removed from any URL
-  // that is still recorded. Neuron's own log lines carry only an error name.
+  // No log Cloudflare offers is stored for this Worker: Workers Logs, invocation logs, traces,
+  // Issues and Logpush are all off, since each could keep a request's URL, its headers or the
+  // client's IP address. A failure of the edge itself is counted by its error's class in the
+  // metrics instead, and Analytics Engine keeps only what src/metrics.ts writes. `wrangler tail`
+  // still streams live events, unstored, for debugging; Neuron's own lines in them carry only an
+  // error name. Query strings stay redacted should any of these come on. This covers the Worker
+  // only: the zone a deployment serves on keeps its own analytics and logs, set apart from here.
   "observability": {
-    "enabled": true,
+    "enabled": false,
     "redact_query_string": true,
-    "logs": { "enabled": true, "invocation_logs": false },
+    "logs": { "enabled": false, "invocation_logs": false },
     "traces": { "enabled": false },
     "issues": { "enabled": false },
   },

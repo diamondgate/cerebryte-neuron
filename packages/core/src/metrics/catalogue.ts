@@ -2,6 +2,7 @@
 // does today has a family; link, sign-in, admission, replay and push families come with those
 // features. A label value is never a fleet id, an address, a path or anything a request carried:
 // each family counts across every fleet this Neuron serves.
+import { errorName } from '../error-name.js';
 import { edgeProblems, type EdgeReason } from '../problem.js';
 import { defineFamily } from './family.js';
 
@@ -33,6 +34,41 @@ export const edgeReasons = [
   'other',
 ] as const satisfies readonly (EdgeReason | 'other')[];
 
+/**
+ * What failed when the edge itself did: the class of error a standard runtime throws, or `other`
+ * for any other, an error that names itself included. Never a name the thrown value chose, so
+ * nothing a request or a library made up becomes a label value.
+ */
+export const errorClasses = [
+  'Error',
+  'TypeError',
+  'RangeError',
+  'SyntaxError',
+  'ReferenceError',
+  'EvalError',
+  'URIError',
+  'AggregateError',
+  'DOMException',
+  'other',
+] as const;
+export type ErrorClass = (typeof errorClasses)[number];
+
+/**
+ * The class of a thrown value, never throwing. A DOMException is `DOMException` whatever its name,
+ * which says only what went wrong (`AbortError`, `DataError`, ...); any other value is classed by
+ * its errorName, and a name outside the set, or a value that is not an Error, is `other`.
+ */
+export function errorClass(error: unknown): ErrorClass {
+  try {
+    if (error instanceof DOMException) return 'DOMException';
+  } catch {
+    // A proxy whose prototype cannot be read: not one of the runtime's own errors.
+    return 'other';
+  }
+  const name = errorName(error);
+  return (errorClasses as readonly string[]).includes(name) ? (name as ErrorClass) : 'other';
+}
+
 export const edgeRequestsTotal = defineFamily(
   'edge_requests_total',
   'counter',
@@ -61,6 +97,13 @@ export const edgeBodyBytesTotal = defineFamily(
   { unit: 'bytes', labels: { operation: edgeOperations } },
 );
 
+export const edgeInternalErrorsTotal = defineFamily(
+  'edge_internal_errors_total',
+  'counter',
+  'Failures of the edge itself, answered 500 internal_error, by operation and error.',
+  { labels: { operation: edgeOperations, error: errorClasses } },
+);
+
 /**
  * One answered request, as the edge's families count it, for a sink that keeps a record per
  * request rather than per sample. Every value is from the families' closed sets.
@@ -74,6 +117,8 @@ export interface AnsweredRequest {
   readonly seconds: number;
   /** The body bytes read; 0 when none were. */
   readonly bodyBytes: number;
+  /** What failed, when the edge itself did and answered 500 internal_error; absent otherwise. */
+  readonly error?: ErrorClass;
 }
 
 /** Neuron's catalogue, besides the registry's own bookkeeping families. */
@@ -82,4 +127,5 @@ export const neuronCatalogue = [
   edgeRejectsTotal,
   edgeRequestSeconds,
   edgeBodyBytesTotal,
+  edgeInternalErrorsTotal,
 ] as const;

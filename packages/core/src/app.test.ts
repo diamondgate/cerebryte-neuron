@@ -800,7 +800,106 @@ describe("the edge's metrics", () => {
     expect(samples).toStrictEqual([
       requests('frame', '500'),
       rejects('frame', 'internal_error'),
+      [
+        'increment',
+        'neuron_edge_internal_errors_total',
+        { operation: 'frame', error: 'TypeError' },
+        1,
+      ],
       seconds('frame'),
+    ]);
+  });
+
+  it('counts a failure of the edge itself by its error, and hands it on with the request', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    class Unreadable extends Request {
+      override get body(): never {
+        throw new RangeError('MARKER-7f3a');
+      }
+    }
+    const registry = new MetricRegistry(neuronCatalogue, 1_700_000_000);
+    const records: unknown[] = [];
+    const sink: MetricsSink = {
+      increment: (family, labels, amount) => registry.increment(family, labels, amount),
+      observe: (family, seconds, labels) => registry.observe(family, seconds, labels),
+      request: ({ seconds, ...answered }) => {
+        expect(Number.isFinite(seconds) && seconds >= 0).toBe(true);
+        records.push(answered);
+      },
+    };
+    const app = createApp(config, sink);
+    const failing = () =>
+      new Unreadable(`http://neuron.test${sessions(FLEET)}`, {
+        method: 'POST',
+        headers: { 'content-type': SIGNED_OBJECT },
+      });
+    await expectProblem(await app.request(failing()), 500, 'internal_error');
+    await app.request(failing());
+    await app.request(request('/health'));
+    const family = registry
+      .snapshot(1_700_000_100)
+      .families.find((f) => f.name === 'neuron_edge_internal_errors_total');
+    expect(family?.samples).toStrictEqual([
+      { labels: { operation: 'hello', error: 'RangeError' }, value: 2 },
+    ]);
+    const failed = { operation: 'hello', status: '500', reason: 'internal_error', bodyBytes: 0 };
+    expect(records).toStrictEqual([
+      { ...failed, error: 'RangeError' },
+      { ...failed, error: 'RangeError' },
+      { operation: 'health', status: '200', bodyBytes: 0 },
+    ]);
+  });
+
+  it('counts a failure the edge cannot name as other, answering it the same', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    class Unreadable extends Request {
+      override get body(): never {
+        const hostile = new TypeError('MARKER-7f3a');
+        Object.defineProperty(hostile, 'name', {
+          get() {
+            throw new Error('MARKER-7f3a');
+          },
+        });
+        throw hostile;
+      }
+    }
+    const { app, samples } = recorded();
+    const res = await app.request(
+      new Unreadable(`http://neuron.test${frames(FLEET)}`, {
+        method: 'POST',
+        headers: { 'content-type': SESSION_FRAME },
+      }),
+    );
+    await expectProblem(res, 500, 'internal_error');
+    expect(samples).toContainEqual([
+      'increment',
+      'neuron_edge_internal_errors_total',
+      { operation: 'frame', error: 'other' },
+      1,
+    ]);
+  });
+
+  it('answers a failure of the edge itself the same when its sink fails', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    class Unreadable extends Request {
+      override get body(): never {
+        throw new TypeError('MARKER-7f3a');
+      }
+    }
+    const fail = () => {
+      throw new Error('MARKER-7f3a');
+    };
+    const failing = createApp(config, { increment: fail, observe: fail, request: fail });
+    const res = await failing.request(
+      new Unreadable(`http://neuron.test${frames(FLEET)}`, {
+        method: 'POST',
+        headers: { 'content-type': SESSION_FRAME },
+      }),
+    );
+    await expectProblem(res, 500, 'internal_error');
+    expect(log.mock.calls).toStrictEqual([
+      ['neuron_internal_error', 'TypeError'],
+      ['neuron_metrics_sink_error', 'Error'],
     ]);
   });
 
