@@ -23,7 +23,7 @@ A deployment today proves the edge only: routing, the checks on paths, sizes and
 
 For Option 2, give the token Account > Workers Scripts > Edit, and Zone > Workers Routes > Edit (also called Write) scoped to your zone. `wrangler tail` also needs Account > Workers Tail > Read. Alternatively, start from the "Edit Cloudflare Workers" token template, restricted to your account and zone.
 
-To keep the token out of your shell history, run this line alone, then paste the token and press Enter:
+Set the token in the shell you deploy from only after step 2's `npm ci` and checks, so that install scripts and tests never see it. To keep it out of your shell history, run this line alone, then paste the token and press Enter:
 
 ```sh
 read -rs CLOUDFLARE_API_TOKEN
@@ -35,6 +35,8 @@ Then export it, along with your account ID:
 export CLOUDFLARE_API_TOKEN
 export CLOUDFLARE_ACCOUNT_ID=...
 ```
+
+When you are done, run `unset CLOUDFLARE_API_TOKEN`. When you update (step 8), run `npm ci` and the checks before you set it again.
 
 Check that your plan covers the two bindings Neuron uses:
 
@@ -129,7 +131,7 @@ npx wrangler deploy --config "$NEURON_CONFIG" --message "neuron $(git rev-parse 
 
 ### If Cloudflare refuses an upload
 
-Neuron checks `NEURON_FLEETS` and `NEURON_OPERATOR_TOKEN` as it starts, and Cloudflare runs that startup whenever a new version is uploaded, by `wrangler deploy` or by `wrangler secret put`. When a value is invalid, Cloudflare refuses the version with error 10021, and the version already live keeps serving. On a first deploy, nothing is deployed. wrangler ends like this:
+Neuron checks `NEURON_FLEETS` and `NEURON_OPERATOR_TOKEN` as it starts, and Cloudflare runs that startup when a new version is uploaded. For `wrangler deploy`, Cloudflare documents the result: a version with an invalid value is refused with error 10021, the version already live keeps serving, and on a first deploy nothing is deployed. `wrangler secret put` also uploads a new version and should be refused the same way; check `/health` after it to be sure. wrangler ends like this:
 
 ```text
 ✘ [ERROR] A request to the Cloudflare API (/accounts/<account-id>/workers/scripts/<worker-name>…) failed.
@@ -207,9 +209,9 @@ Option 2: run the command by itself and paste the token at the hidden prompt.
 npx wrangler secret put NEURON_OPERATOR_TOKEN --config "$NEURON_CONFIG"
 ```
 
-> **Warning:** when stdin is piped and empty, `wrangler secret put` sends an empty token, with only a warning. Cloudflare refuses it with error 10021, and the live version keeps its old token, or no token if it had none. The `[ -n "$NEURON_OPERATOR_TOKEN" ] &&` guard in Option 1 prevents this.
+> **Warning:** when stdin is piped and empty, `wrangler secret put` sends an empty token, with only a warning. Cloudflare should refuse it with error 10021, so that the live version keeps its old token, or none if it had none. The `[ -n "$NEURON_OPERATOR_TOKEN" ] &&` guard in Option 1 prevents this.
 
-The secret takes effect at once: `secret put` makes a new version and deploys it. Later deploys do not delete it. After any `secret put`, check `/health`, then the status.
+The secret takes effect as soon as Cloudflare serves the new version: `secret put` makes a new version and deploys it. Later deploys do not delete it. After any `secret put`, check `/health`, then the status.
 
 ### Use it
 
@@ -258,7 +260,7 @@ Every authentication mistake returns a plain 404, identical to an unknown path, 
 6. The URL is your hostname followed by exactly `/v1/operator/status`, with no trailing slash and nothing percent-encoded. A query string is ignored.
 7. You have not rolled back since you set the token. A rollback brings back the token the older version had, or none (step 9).
 
-If `/health` fails too, the problem is not the token. An invalid value is refused at upload and never goes live, so check the route: the hostname must be the one in your config's `routes`, it must point at the Worker you deployed and not the placeholder `secret put` can create, and a new custom domain can take a few minutes to get its certificate. On Workers Free, the account's 100,000 requests a day may be spent (Cloudflare error 1027).
+If `/health` fails too, the problem is not the token. If it fails right after a `secret put` with a Cloudflare error page (1101 or 1105), the new value was not refused at upload: put a valid token at once. Otherwise check the route: the hostname must be the one in your config's `routes`, it must point at the Worker you deployed and not the placeholder `secret put` can create, and a new custom domain can take a few minutes to get its certificate. On Workers Free, the account's 100,000 requests a day may be spent (Cloudflare error 1027).
 
 ### Rate limit
 
@@ -380,7 +382,7 @@ The chosen version becomes the active deployment at once. Keep in mind:
 
 - A rollback brings back that version's code, `NEURON_FLEETS` and bindings.
 - If a secret has changed since that version, wrangler asks for confirmation. Confirming restores that version's token. After a token leak, don't confirm; deploy a fixed commit instead.
-- After a rollback, `secret put` and `secret delete` fail until you deploy again.
+- After a rollback, `secret put` and `secret delete` fail until you deploy again. Check out the commit you mean to serve first.
 - Bound resources are not rolled back.
 - Only the 100 most recent versions can be rolled back to.
 
