@@ -12,14 +12,21 @@ const healthRoute = createRoute({
   },
 });
 
+const documentConfig = {
+  openapi: '3.1.0',
+  info: { title: 'Cerebryte Neuron', version: VERSION },
+};
+
 export function createApp() {
   const app = new OpenAPIHono();
 
   app.openapi(healthRoute, (c) => c.json({ status: 'ok' as const }, 200));
-  app.doc31('/openapi.json', {
-    openapi: '3.1.0',
-    info: { title: 'Cerebryte Neuron', version: VERSION },
-  });
+  app.doc31('/openapi.json', documentConfig);
 
   return app;
+}
+
+/** The OpenAPI 3.1 document the app serves at /openapi.json, committed as openapi/neuron.openapi.json. */
+export function openApiDocument() {
+  return createApp().getOpenAPI31Document(documentConfig);
 }
