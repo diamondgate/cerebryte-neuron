@@ -2,6 +2,7 @@
 // parity"): the generic binary keeps them in a MetricRegistry, and a target may send each sample
 // elsewhere. Recording is never part of an answer: a sink that fails loses the sample, never the
 // request.
+import { errorName } from '../error-name.js';
 import type { AnsweredRequest } from './catalogue.js';
 import type { MetricFamily, MetricLabels } from './family.js';
 
@@ -45,10 +46,7 @@ export function guardedSink(sink: MetricsSink): MetricsSink {
     } catch (error) {
       if (logged) return;
       logged = true;
-      console.error(
-        'neuron_metrics_sink_error',
-        error instanceof Error ? error.name : typeof error,
-      );
+      console.error('neuron_metrics_sink_error', errorName(error));
     }
   };
   return {

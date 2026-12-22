@@ -14,6 +14,7 @@
 // answer, and a sink that fails loses only its sample.
 import { createRoute, OpenAPIHono, type RouteConfig, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
+import { errorName } from './error-name.js';
 import { FLEET_ID_PATTERN, type FleetConfig, type NeuronConfig, parseConfig } from './config.js';
 import {
   edgeBodyBytesTotal,
@@ -183,7 +184,7 @@ export function createApp(config: NeuronConfig, metrics: MetricsSink = discardMe
   app.notFound((c) => refuse(c, 'not_found'));
   app.onError((error, c) => {
     // The error's name only: its message or stack could carry what a request sent.
-    console.error('neuron_internal_error', error.name);
+    console.error('neuron_internal_error', errorName(error));
     return refuse(c, 'internal_error');
   });
 

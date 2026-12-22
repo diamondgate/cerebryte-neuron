@@ -67,4 +67,23 @@ describe('guardedSink', () => {
     expect(() => guarded.increment(requests, {})).not.toThrow();
     expect(log.mock.calls).toStrictEqual([['neuron_metrics_sink_error', 'string']]);
   });
+
+  it('drops a sample whose error cannot even be named', () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const guarded = guardedSink({
+      increment: () => undefined,
+      observe: () => undefined,
+      request: () => {
+        const hostile = new Error('MARKER-7f3a');
+        Object.defineProperty(hostile, 'name', {
+          get() {
+            throw new Error('MARKER-7f3a');
+          },
+        });
+        throw hostile;
+      },
+    });
+    expect(() => guarded.request?.(answered)).not.toThrow();
+    expect(log.mock.calls).toStrictEqual([['neuron_metrics_sink_error', 'unknown']]);
+  });
 });

@@ -11,7 +11,8 @@
   "observability": { "enabled": true },
   // Neuron's metrics, one Analytics Engine data point per answered request (src/metrics.ts gives
   // the mapping). The dataset is made on its first write; without this binding the Worker still
-  // serves, and records no metrics.
+  // serves, and records no metrics. Give each deployment its own dataset name: no field tells two
+  // deployments that share a dataset apart, so their counts would be summed.
   "analytics_engine_datasets": [{ "binding": "NEURON_METRICS", "dataset": "neuron_metrics" }],
   "vars": {
     // The fleets this Neuron serves, as JSON: {"fleets":[{"id":"<fleet UUID, lowercase>"}]}. Empty
