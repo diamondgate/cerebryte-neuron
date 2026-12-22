@@ -3,9 +3,16 @@
   "info": {
     "title": "Cerebryte Neuron",
     "version": "0.0.0",
-    "description": "Neuron relays a fleet's sessions between its clients and its coordinator, and sees ciphertext and routing metadata only. Every refusal is a JSON `Problem` whose `reason` is a stable code, as the engine's.\n\nAny path not listed here, and any path naming a fleet this Neuron does not serve, is answered 404 `not_found`, identically. A listed path asked with another method is answered 405 `method_not_allowed`, with `Allow`. A failure of Neuron itself is answered 500 `internal_error`.\n\nEvery path but `/health` and `/openapi.json`, listed or not, may be answered 429 `rate_limited`, with `Retry-After`, before anything else is checked, when its address has made too many requests; a hello also when its address or its fleet has sent too many hellos."
+    "description": "Neuron relays a fleet's sessions between its clients and its coordinator, and sees ciphertext and routing metadata only. Every refusal is a JSON `Problem` whose `reason` is a stable code, as the engine's.\n\nAny path not listed here, any path naming a fleet this Neuron does not serve, and the operator status asked without its token, is answered 404 `not_found`, identically. A listed path asked with another method is answered 405 `method_not_allowed`, with `Allow`, but for the operator status, which answers it as an unknown path. A failure of Neuron itself is answered 500 `internal_error`.\n\nEvery path but `/health` and `/openapi.json`, listed or not, may be answered 429 `rate_limited`, with `Retry-After`, before anything else is checked, when its address has made too many requests; a hello also when its address or its fleet has sent too many hellos."
   },
   "components": {
+    "securitySchemes": {
+      "operatorToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "The deployment's operator token, from its secret store: 43 to 512 base64url characters, or 64 to 512 hex digits."
+      }
+    },
     "schemas": {},
     "parameters": {}
   },
@@ -446,6 +453,131 @@
                     "reason": {
                       "type": "string",
                       "enum": ["fleet_link_down"]
+                    }
+                  },
+                  "required": ["reason"]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/operator/status": {
+      "get": {
+        "operationId": "getOperatorStatus",
+        "summary": "Read the deployment's status",
+        "description": "For the operator of this Neuron, with its operator token. Says nothing of any request or client, and holds no counter: the metrics are kept by the deployment's metrics sink. Any request without the token, by any method, is answered 404 `not_found`, exactly as a path Neuron does not serve.",
+        "security": [
+          {
+            "operatorToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The status",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "neuron": {
+                      "type": "object",
+                      "properties": {
+                        "version": {
+                          "type": "string",
+                          "description": "Neuron's version."
+                        }
+                      },
+                      "required": ["version"]
+                    },
+                    "engine": {
+                      "type": "object",
+                      "properties": {
+                        "commit": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{40}$",
+                          "description": "The engine commit whose specification Neuron is built against."
+                        }
+                      },
+                      "required": ["commit"]
+                    },
+                    "fleets": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                          },
+                          "link": {
+                            "type": "string",
+                            "enum": ["down"],
+                            "description": "The fleet's coordinator link; always `down` until the link exists. More states will be added."
+                          }
+                        },
+                        "required": ["id", "link"]
+                      },
+                      "description": "Every fleet the allowlist lists, in its order."
+                    },
+                    "limits": {
+                      "type": "object",
+                      "properties": {
+                        "address": {
+                          "type": "string",
+                          "enum": ["bound", "unbound"]
+                        },
+                        "addressSignIn": {
+                          "type": "string",
+                          "enum": ["bound", "unbound"]
+                        },
+                        "fleetSignIn": {
+                          "type": "string",
+                          "enum": ["bound", "unbound"]
+                        }
+                      },
+                      "required": ["address", "addressSignIn", "fleetSignIn"],
+                      "description": "Whether each of the edge's rate limits is bound; one unbound limits nothing."
+                    },
+                    "metrics": {
+                      "type": "string",
+                      "enum": ["bound", "unbound"],
+                      "description": "Whether a metrics sink is bound; without one nothing is recorded."
+                    }
+                  },
+                  "required": ["neuron", "engine", "fleets", "limits", "metrics"]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`: Too many requests from this address or, for a hello, too many hellos from it or to this fleet; `Retry-After` says when to try again.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": ["rate_limited"]
                     }
                   },
                   "required": ["reason"]

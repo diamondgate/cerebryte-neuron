@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import committed from '../../../openapi/neuron.openapi.json' with { type: 'json' };
 import vector from '../../../spec/engine/session.json' with { type: 'json' };
 import signedObjects from '../../../spec/engine/signed-object.json' with { type: 'json' };
-import { createApp } from './app.js';
-import { parseConfig } from './config.js';
+import pin from '../../../spec/engine/PIN.json' with { type: 'json' };
+import core from '../package.json' with { type: 'json' };
+import { createApp, type OperatorOptions } from './app.js';
+import { ConfigError, parseConfig } from './config.js';
 import {
   noLimits,
   RATE_LIMIT_TIMEOUT_MS,
@@ -124,6 +126,9 @@ async function expectProblem(res: Response, status: number, reason: string) {
   expect(await res.text()).toBe(JSON.stringify({ reason }));
 }
 
+/** Every limit and the metrics sink bound. */
+const allBound = { address: 'bound', addressSignIn: 'bound', fleetSignIn: 'bound' } as const;
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -152,16 +157,25 @@ describe('createApp', () => {
     await expectProblem(await app.request('/nope'), 404, 'not_found');
   });
 
-  it('serves every operation its document lists', async () => {
+  it('serves every operation its document lists, with the token one asks for', async () => {
+    const token = 'documented'.padEnd(43, '0Aa');
+    const served = createApp(parseConfig(JSON.stringify({ fleets: [{ id: FLEET }] })), undefined, {
+      operator: { token, limits: allBound, metrics: 'bound' },
+    });
     const operations = Object.entries(committed.paths).flatMap(([path, item]) =>
-      Object.keys(item).map((method) => ({
+      Object.entries(item).map(([method, operation]) => ({
         method: method.toUpperCase(),
         path: path.replace('{fleetId}', FLEET),
+        secured: 'security' in operation,
       })),
     );
-    expect(operations.length).toBe(4);
-    for (const { method, path } of operations) {
-      const res = await app.request(path, { method });
+    expect(operations.length).toBe(5);
+    expect(operations.filter(({ secured }) => secured).map(({ path }) => path)).toStrictEqual([
+      '/v1/operator/status',
+    ]);
+    for (const { method, path, secured } of operations) {
+      const headers: Record<string, string> = secured ? { authorization: `Bearer ${token}` } : {};
+      const res = await served.request(path, { method, headers });
       expect([404, 405]).not.toContain(res.status);
     }
   });
@@ -1640,6 +1654,314 @@ describe("the edge's rate limits", () => {
       }
       expect(JSON.stringify(records)).toContain('rate_limited');
       expect(log.mock.calls).toStrictEqual([['neuron_rate_limit_error', 'TypeError']]);
+    });
+  });
+});
+
+describe('GET /v1/operator/status', () => {
+  const STATUS = '/v1/operator/status';
+  /** A throwaway token, its marker searched for in everything the edge gives out. */
+  const TOKEN = 'MARKER7f3aOperatorToken'.padEnd(48, '_-x0');
+  const config = parseConfig(JSON.stringify({ fleets: [{ id: FLEET }, { id: OTHER }] }));
+  const operator = (fields: Partial<OperatorOptions> = {}): OperatorOptions => ({
+    token: TOKEN,
+    limits: allBound,
+    metrics: 'bound',
+    ...fields,
+  });
+  const operatorApp = (fields?: Partial<OperatorOptions>, sink?: MetricsSink) =>
+    createApp(config, sink, { operator: operator(fields) });
+  const served = operatorApp();
+  const asOperator = (headers: Record<string, string> = {}) => ({
+    headers: { authorization: `Bearer ${TOKEN}`, ...headers },
+  });
+
+  /** What an unknown path answers by `method`, from an app with no operator token at all. */
+  const unknownPath = async (method = 'GET') => snapshot(await app.request('/nope', { method }));
+
+  it('answers the token with the status, uncached', async () => {
+    const res = await served.request(STATUS, asOperator());
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toMatch(/^application\/json/);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await res.json()).toStrictEqual({
+      neuron: { version: core.version },
+      engine: { commit: pin.commit },
+      fleets: [
+        { id: FLEET, link: 'down' },
+        { id: OTHER, link: 'down' },
+      ],
+      limits: { address: 'bound', addressSignIn: 'bound', fleetSignIn: 'bound' },
+      metrics: 'bound',
+    });
+  });
+
+  it('says which limits and which sink the deployment binds', async () => {
+    const res = await operatorApp({
+      limits: { address: 'unbound', addressSignIn: 'bound', fleetSignIn: 'unbound' },
+      metrics: 'unbound',
+    }).request(STATUS, asOperator());
+    expect(await res.json()).toMatchObject({
+      limits: { address: 'unbound', addressSignIn: 'bound', fleetSignIn: 'unbound' },
+      metrics: 'unbound',
+    });
+  });
+
+  it('lists no fleet with an empty allowlist', async () => {
+    const empty = createApp(parseConfig('{"fleets":[]}'), undefined, { operator: operator() });
+    expect(await (await empty.request(STATUS, asOperator())).json()).toMatchObject({ fleets: [] });
+  });
+
+  it('takes the Bearer scheme in any case', async () => {
+    for (const scheme of ['bearer', 'BEARER', 'bEaReR']) {
+      const res = await served.request(STATUS, {
+        headers: { authorization: `${scheme} ${TOKEN}` },
+      });
+      expect(res.status).toBe(200);
+    }
+  });
+
+  it('answers HEAD with the token as GET, without a body', async () => {
+    const res = await served.request(STATUS, { method: 'HEAD', ...asOperator() });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await res.text()).toBe('');
+  });
+
+  it.each([
+    ['no header', {}],
+    ['an empty header', { authorization: '' }],
+    ['Basic', { authorization: `Basic ${btoa(`operator:${TOKEN}`)}` }],
+    ['Bearer with no token', { authorization: 'Bearer ' }],
+    ['the scheme alone', { authorization: 'Bearer' }],
+    ['the token alone', { authorization: TOKEN }],
+    ['a wrong token', { authorization: `Bearer ${'B'.repeat(48)}` }],
+    ['the token in another case', { authorization: `Bearer ${TOKEN.toUpperCase()}` }],
+    ['the token less a character', { authorization: `Bearer ${TOKEN.slice(0, -1)}` }],
+    ['two spaces before the token', { authorization: `Bearer  ${TOKEN}` }],
+    ['a tab before the token', { authorization: `Bearer\t${TOKEN}` }],
+    [
+      'a space within the token',
+      { authorization: `Bearer ${TOKEN.slice(0, 9)} ${TOKEN.slice(9)}` },
+    ],
+    ['the token twice', { authorization: `Bearer ${TOKEN}, Bearer ${TOKEN}` }],
+    ['a 10 KB header', { authorization: `Bearer ${'A'.repeat(10 * 1024)}` }],
+    ['the token in another header', { 'x-operator-token': TOKEN, 'proxy-authorization': TOKEN }],
+    ['the token as a cookie', { cookie: `token=${TOKEN}; authorization=Bearer ${TOKEN}` }],
+  ])('answers %s exactly as an unknown path', async (_, headers) => {
+    const expected = await unknownPath();
+    expect(expected.status).toBe(404);
+    expect(await snapshot(await served.request(STATUS, { headers }))).toStrictEqual(expected);
+  });
+
+  it('answers the token in the query string exactly as an unknown path', async () => {
+    const expected = await unknownPath();
+    for (const query of [`?token=${TOKEN}`, `?access_token=${TOKEN}`, `?authorization=${TOKEN}`]) {
+      expect(await snapshot(await served.request(`${STATUS}${query}`))).toStrictEqual(expected);
+    }
+  });
+
+  it.each(['POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'])(
+    'answers %s, even with the token, exactly as an unknown path, never 405',
+    async (method) => {
+      const expected = await unknownPath(method);
+      expect(expected.status).toBe(404);
+      const res = await served.request(STATUS, { method, ...asOperator() });
+      expect(await snapshot(res)).toStrictEqual(expected);
+    },
+  );
+
+  it('answers HEAD without the token exactly as an unknown path', async () => {
+    const expected = await unknownPath('HEAD');
+    expect(expected.status).toBe(404);
+    expect(await snapshot(await served.request(STATUS, { method: 'HEAD' }))).toStrictEqual(
+      expected,
+    );
+  });
+
+  it('answers a POST with the token without reading its body', async () => {
+    const res = await served.request(
+      new Request(`http://neuron.test${STATUS}`, {
+        method: 'POST',
+        body: stalledBody(),
+        duplex: 'half',
+        ...asOperator(),
+      } as RequestInit),
+    );
+    expect(await snapshot(res)).toStrictEqual(await unknownPath('POST'));
+  });
+
+  it.each([
+    ['no operator status at all', createApp(config)],
+    ['no token', createApp(config, undefined, { operator: operator({ token: undefined }) })],
+  ])('answers the token, with %s, exactly as an unknown path', async (_, unconfigured) => {
+    for (const method of ['GET', 'HEAD', 'POST']) {
+      const res = await unconfigured.request(STATUS, { method, ...asOperator() });
+      expect(await snapshot(res)).toStrictEqual(await unknownPath(method));
+    }
+  });
+
+  it.each([
+    [`${STATUS}/`],
+    ['/v1/operator'],
+    ['/v1/operator/'],
+    ['/v1/operator/Status'],
+    ['/v1/operator/statu%73'],
+    ['/V1/operator/status'],
+  ])('answers %s, with the token, exactly as an unknown path', async (path) => {
+    expect(await snapshot(await served.request(path, asOperator()))).toStrictEqual(
+      await unknownPath(),
+    );
+  });
+
+  it.each([
+    ['the empty string', ''],
+    ['a short token', 'MARKER7f3a'],
+    ['a token with a space', `${TOKEN.slice(0, 20)} ${TOKEN.slice(20)}`],
+    ['a token with a trailing newline', `${TOKEN}\n`],
+  ])('refuses to start with %s, never quoting it', (_, token) => {
+    const start = () => createApp(config, undefined, { operator: operator({ token }) });
+    expect(start).toThrow(ConfigError);
+    try {
+      start();
+    } catch (error) {
+      const { message, stack = '' } = error as Error;
+      expect(message).toMatch(/^operator token/);
+      for (const text of [message, stack]) {
+        expect(text).not.toContain('MARKER');
+        expect(text).not.toContain('7f3a');
+      }
+    }
+  });
+
+  describe('behind the address limit', () => {
+    const limited = () => {
+      const bucket = tokenBucket({
+        capacity: 1,
+        refillPerSecond: 1 / 86_400,
+        maxKeys: 16,
+        clock: () => 0,
+      });
+      return createApp(config, undefined, {
+        limits: { ...noLimits, address: { take: async (key) => bucket.take(key) } },
+        clientAddress: (c) => c.req.header('x-client-address'),
+        operator: operator(),
+      });
+    };
+    const from = (headers: Record<string, string> = {}) => ({
+      headers: { 'x-client-address': '192.0.2.10', ...headers },
+    });
+
+    it('is refused 429 once the address is spent, as every other path is, even with the token', async () => {
+      const app = limited();
+      expect((await app.request(STATUS, from(asOperator().headers))).status).toBe(200);
+      const expected = await snapshot(await app.request('/nope', from()));
+      expect(expected.status).toBe(429);
+      expect(await snapshot(await app.request(STATUS, from(asOperator().headers)))).toStrictEqual(
+        expected,
+      );
+      expect(await snapshot(await app.request(STATUS, from()))).toStrictEqual(expected);
+    });
+
+    it('spends the allowance on a wrong token as on any unknown path', async () => {
+      const app = limited();
+      const res = await app.request(STATUS, from({ authorization: `Bearer ${'B'.repeat(48)}` }));
+      expect(res.status).toBe(404);
+      expect((await app.request(STATUS, from(asOperator().headers))).status).toBe(429);
+    });
+  });
+
+  describe('metrics', () => {
+    const recorded = () => {
+      const samples: unknown[] = [];
+      const records: unknown[] = [];
+      const sink: MetricsSink = {
+        increment: (family, labels, amount = 1) =>
+          samples.push(['increment', family.exportedName, labels, amount]),
+        observe: (family, _, labels) => samples.push(['observe', family.exportedName, labels]),
+        request: ({ seconds: _, ...answered }) => records.push(answered),
+      };
+      return { app: operatorApp({}, sink), samples, records };
+    };
+
+    it('counts an answer to the token as operator_status', async () => {
+      const { app, samples, records } = recorded();
+      await app.request(STATUS, asOperator());
+      expect(samples).toStrictEqual([
+        [
+          'increment',
+          'neuron_edge_requests_total',
+          { operation: 'operator_status', status: '200' },
+          1,
+        ],
+        ['observe', 'neuron_edge_request_seconds', { operation: 'operator_status' }],
+      ]);
+      expect(records).toStrictEqual([
+        { operation: 'operator_status', status: '200', bodyBytes: 0 },
+      ]);
+    });
+
+    it('counts every other request to its path exactly as an unknown path', async () => {
+      const counted = async (path: string, init?: RequestInit) => {
+        const { app, samples, records } = recorded();
+        await app.request(path, init);
+        return { samples, records };
+      };
+      for (const method of ['GET', 'HEAD', 'POST', 'PUT', 'OPTIONS']) {
+        const expected = await counted('/nope', { method });
+        expect(expected.records).toStrictEqual([
+          { operation: 'not_found', status: '404', reason: 'not_found', bodyBytes: 0 },
+        ]);
+        for (const headers of [
+          {},
+          { authorization: 'Bearer ' },
+          { authorization: `Bearer ${'B'.repeat(48)}` },
+          { authorization: `Bearer ${'A'.repeat(10 * 1024)}` },
+          ...(method === 'GET' || method === 'HEAD' ? [] : [asOperator().headers]),
+        ]) {
+          expect(await counted(STATUS, { method, headers })).toStrictEqual(expected);
+        }
+      }
+    });
+
+    it('puts the token in no answer, metric or log line', async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const info = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const registry = new MetricRegistry(neuronCatalogue, 1_700_000_000);
+      const records: unknown[] = [];
+      const sink: MetricsSink = {
+        increment: (family, labels, amount) => registry.increment(family, labels, amount),
+        observe: (family, seconds, labels) => registry.observe(family, seconds, labels),
+        request: (answered) => records.push(answered),
+      };
+      const app = operatorApp({}, sink);
+      const answers: string[] = [];
+      for (const [method, headers] of [
+        ['GET', asOperator().headers],
+        ['HEAD', asOperator().headers],
+        ['POST', asOperator().headers],
+        ['GET', { authorization: `Bearer ${TOKEN.slice(0, -1)}` }],
+        ['GET', { authorization: `Basic ${TOKEN}` }],
+        ['GET', { cookie: TOKEN }],
+      ] as const) {
+        const res = await app.request(`${STATUS}?MARKER7f3a`, { method, headers });
+        answers.push(String(res.status), JSON.stringify(headerList(res)), await res.text());
+      }
+      const snapshot = registry.snapshot(1_700_000_100);
+      const written = [
+        ...answers,
+        encodePrometheusText(snapshot),
+        encodeJsonMetrics(snapshot),
+        JSON.stringify(records),
+        JSON.stringify([log.mock.calls, info.mock.calls, warn.mock.calls]),
+      ];
+      for (const text of written) {
+        expect(text).not.toContain('MARKER');
+        expect(text).not.toContain('7f3a');
+      }
+      expect(answers).toContain('200');
+      expect(log.mock.calls).toStrictEqual([]);
     });
   });
 });

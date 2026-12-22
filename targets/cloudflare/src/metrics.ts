@@ -6,8 +6,8 @@
 //
 // One data point per answered request, and nothing else:
 //
-//   index1   the operation (health, openapi, responder, hello, frame or not_found); Analytics
-//            Engine samples by it, so each operation is sampled on its own
+//   index1   the operation (health, openapi, responder, hello, frame, operator_status or
+//            not_found); Analytics Engine samples by it, so each operation is sampled on its own
 //   blob1    the operation
 //   blob2    the status: the code the edge answered (200, 400, 403, 404, 405, 413, 415, 429, 500
 //            or 503), or other

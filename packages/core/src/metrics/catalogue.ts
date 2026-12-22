@@ -11,6 +11,8 @@ import { defineFamily } from './family.js';
  * names a fleet this Neuron does not serve is `not_found` too, exactly as an unknown path, never
  * the operation its path spells: the metrics must not tell the two apart, since the edge's answer
  * does not. So is a request its address's limit refused, since that comes before the fleet check.
+ * `operator_status` is a request that presented the operator token; any other request to that
+ * path is `not_found`, as its answer is.
  */
 export const edgeOperations = [
   'health',
@@ -18,6 +20,7 @@ export const edgeOperations = [
   'responder',
   'hello',
   'frame',
+  'operator_status',
   'not_found',
 ] as const;
 export type EdgeOperation = (typeof edgeOperations)[number];
