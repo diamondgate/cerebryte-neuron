@@ -30,7 +30,7 @@ export const edgeProblems = {
   ],
   rate_limited: [
     429,
-    'Too many requests from this address, or hellos to this fleet, for now; `Retry-After` says when to try again.',
+    'Too many requests from this address or, for a hello, too many hellos from it or to this fleet; `Retry-After` says when to try again.',
   ],
   fleet_link_down: [503, 'The fleet is not connected to Neuron: a hint, never authenticated.'],
   internal_error: [500, 'Neuron failed to answer.'],

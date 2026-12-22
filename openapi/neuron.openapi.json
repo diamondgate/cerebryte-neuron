@@ -70,7 +70,7 @@
             }
           },
           "429": {
-            "description": "`rate_limited`: Too many requests from this address, or hellos to this fleet, for now; `Retry-After` says when to try again.",
+            "description": "`rate_limited`: Too many requests from this address or, for a hello, too many hellos from it or to this fleet; `Retry-After` says when to try again.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before trying again.",
@@ -248,7 +248,7 @@
             }
           },
           "429": {
-            "description": "`rate_limited`: Too many requests from this address, or hellos to this fleet, for now; `Retry-After` says when to try again.",
+            "description": "`rate_limited`: Too many requests from this address or, for a hello, too many hellos from it or to this fleet; `Retry-After` says when to try again.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before trying again.",
@@ -402,7 +402,7 @@
             }
           },
           "429": {
-            "description": "`rate_limited`: Too many requests from this address, or hellos to this fleet, for now; `Retry-After` says when to try again.",
+            "description": "`rate_limited`: Too many requests from this address or, for a hello, too many hellos from it or to this fleet; `Retry-After` says when to try again.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before trying again.",
