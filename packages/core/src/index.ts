@@ -3,6 +3,21 @@ export { ConfigError, FLEET_ID_PATTERN, MAXIMUM_FLEETS, parseConfig } from './co
 export type { FleetConfig, NeuronConfig } from './config.js';
 export { CompositeSignatureError, verifyCompositeSignature } from './crypto/composite.js';
 export {
+  edgeBodyBytesTotal,
+  edgeRejectsTotal,
+  edgeRequestSeconds,
+  edgeRequestsTotal,
+  neuronCatalogue,
+} from './metrics/catalogue.js';
+export type { AnsweredRequest } from './metrics/catalogue.js';
+export { encodeJsonMetrics, encodePrometheusText } from './metrics/encoders.js';
+export { fitSample } from './metrics/family.js';
+export type { MetricFamily, MetricKind, MetricLabels, MetricUnit } from './metrics/family.js';
+export { MetricRegistry } from './metrics/registry.js';
+export type { MetricsSnapshot, SnapshotFamily, SnapshotSample } from './metrics/registry.js';
+export { discardMetrics } from './metrics/sink.js';
+export type { MetricsSink } from './metrics/sink.js';
+export {
   contentHash,
   parseSignedObject,
   signatureContext,
