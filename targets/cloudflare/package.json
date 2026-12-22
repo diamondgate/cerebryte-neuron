@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "types": "wrangler types",
-    "types:check": "wrangler types --check"
+    "types:check": "wrangler types --check",
+    "bundle:check": "wrangler deploy --dry-run --outdir dist/bundle"
   },
   "dependencies": {
     "@cerebryte-neuron/core": "*"
