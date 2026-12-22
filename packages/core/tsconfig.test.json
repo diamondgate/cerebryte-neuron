@@ -5,7 +5,7 @@
     "tsBuildInfoFile": "dist/test-types/tsconfig.test.tsbuildinfo",
     "emitDeclarationOnly": true
   },
-  "include": ["src/**/*.test.ts"],
+  "include": ["src/**/*.test.ts", "src/**/*.fixtures.ts"],
   "exclude": [],
   "references": [{ "path": "./tsconfig.json" }]
 }
