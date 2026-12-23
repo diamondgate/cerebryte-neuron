@@ -7,7 +7,7 @@ Neuron is a zero-trust relay: it routes ciphertext and routing metadata only, an
 A deployment today proves the edge only: routing, the checks on paths, sizes and structure, rate limits, metrics and operator status.
 
 - The coordinator link is not built yet, so every relay route answers `503 fleet_link_down` with `Retry-After: 5`.
-- The generic (self-hosted binary) target is not built yet.
+- To run Neuron on a host of your own instead, see the [generic self-host guide](deploy-generic.md).
 - Push notifications are not built yet.
 - This repo has no deploy CI, by design. You deploy from your own environment.
 
