@@ -9,8 +9,5 @@
       "types": "./dist/index.d.ts",
       "default": "./src/index.ts"
     }
-  },
-  "peerDependencies": {
-    "vitest": "^5.1.2"
   }
 }
