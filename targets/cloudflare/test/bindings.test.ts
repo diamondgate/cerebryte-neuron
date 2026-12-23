@@ -1,7 +1,8 @@
 // The Worker's handler given bindings other than those it started with, as Cloudflare may give a
 // running isolate after a `wrangler secret put` or a deploy that changes only vars: each change
 // takes effect on the next request, the edge is built again once for it and not for bindings
-// that did not change, and an invalid value is never answered with the edge it replaced.
+// that did not change, an invalid operator token switches off the status alone, and an invalid
+// fleet allowlist is never answered with the edge it replaced.
 import * as core from '@cerebryte-neuron/core';
 import { createExecutionContext } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
@@ -114,14 +115,46 @@ describe('the worker given changed bindings', () => {
     });
   });
 
-  it('never answers with the edge it replaced when a value is invalid', async () => {
+  it.each([
+    ['too short', 'TEST-ONLY-INVALID'],
+    ['empty', ''],
+    ['63 hex digits', '0123456789abcdef'.repeat(4).slice(1)],
+  ])(
+    'switches off only the status while the token is %s, and on again once it is valid',
+    async (_, value) => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const invalid: Bindings = { ...started, NEURON_OPERATOR_TOKEN: value };
+      const before = builds();
+
+      expect((await fetch(invalid, '/health')).status).toBe(200);
+      expect((await responder(invalid)).status).toBe(503);
+      for (const token of [OPERATOR_TOKEN, value, undefined]) {
+        const res = await fetch(invalid, '/v1/operator/status', token);
+        expect(await snapshot(res)).toStrictEqual(await unknownPath(invalid));
+      }
+      expect(builds()).toBe(before + 1);
+      expect(log.mock.calls).toStrictEqual([['neuron_config_error', 'operator_token']]);
+
+      const rotated: Bindings = { ...started, NEURON_OPERATOR_TOKEN: ROTATED_TOKEN };
+      expect((await status(rotated, ROTATED_TOKEN)).status).toBe(200);
+      expect(builds()).toBe(before + 2);
+      expect(log).toHaveBeenCalledTimes(1);
+      log.mockRestore();
+    },
+  );
+
+  it('never answers with the edge it replaced when NEURON_FLEETS is invalid', async () => {
     const value = 'TEST-ONLY-INVALID';
     for (const invalid of [
-      { ...started, NEURON_OPERATOR_TOKEN: value },
       { ...started, NEURON_FLEETS: fleets([value]) },
+      { ...started, NEURON_FLEETS: 'TEST-ONLY-INVALID' as Env['NEURON_FLEETS'] },
     ] satisfies Bindings[]) {
       const before = builds();
-      for (const attempt of [() => status(invalid, OPERATOR_TOKEN), () => responder(invalid)]) {
+      for (const attempt of [
+        () => fetch(invalid, '/health'),
+        () => status(invalid, OPERATOR_TOKEN),
+        () => responder(invalid),
+      ]) {
         let thrown: unknown;
         try {
           await attempt();

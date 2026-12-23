@@ -5,7 +5,7 @@ import signedObjects from '../../../spec/engine/signed-object.json' with { type:
 import pin from '../../../spec/engine/PIN.json' with { type: 'json' };
 import core from '../package.json' with { type: 'json' };
 import { createApp, type OperatorOptions } from './app.js';
-import { ConfigError, parseConfig } from './config.js';
+import { parseConfig } from './config.js';
 import {
   noLimits,
   RATE_LIMIT_TIMEOUT_MS,
@@ -14,7 +14,7 @@ import {
 } from './limits/limiter.js';
 import { tokenBucket } from './limits/token-bucket.js';
 import { encodeJsonMetrics, encodePrometheusText } from './metrics/encoders.js';
-import { neuronCatalogue } from './metrics/catalogue.js';
+import { type AnsweredRequest, neuronCatalogue } from './metrics/catalogue.js';
 import { MetricRegistry } from './metrics/registry.js';
 import type { MetricsSink } from './metrics/sink.js';
 import { edgeProblems } from './problem.js';
@@ -1802,10 +1802,12 @@ describe('GET /v1/operator/status', () => {
   });
 
   it('hashes exactly once for every request to its path, answered or refused', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const apps = {
       served,
       'no operator status': createApp(config),
       'no token': createApp(config, undefined, { operator: operator({ token: undefined }) }),
+      'an invalid token': createApp(config, undefined, { operator: operator({ token: 'short' }) }),
     };
     for (const [name, each] of Object.entries(apps)) {
       for (const [method, headers] of [
@@ -1849,24 +1851,184 @@ describe('GET /v1/operator/status', () => {
     );
   });
 
-  it.each([
-    ['the empty string', ''],
-    ['a short token', 'MARKER7f3a'],
-    ['a token with a space', `${TOKEN.slice(0, 20)} ${TOKEN.slice(20)}`],
-    ['a token with a trailing newline', `${TOKEN}\n`],
-  ])('refuses to start with %s, never quoting it', (_, token) => {
-    const start = () => createApp(config, undefined, { operator: operator({ token }) });
-    expect(start).toThrow(ConfigError);
-    try {
-      start();
-    } catch (error) {
-      const { message, stack = '' } = error as Error;
-      expect(message).toMatch(/^operator token/);
-      for (const text of [message, stack]) {
-        expect(text).not.toContain('MARKER');
-        expect(text).not.toContain('7f3a');
+  describe('with an invalid token', () => {
+    /** Throwaway invalid tokens, each carrying the marker where it can. */
+    const invalid = [
+      ['a short token', 'short'],
+      ['a short token with the marker', 'MARKER7f3a'],
+      ['the empty string', ''],
+      ['63 hex digits', 'abcdef0123456789'.repeat(4).slice(1).replace('abcdef', '7f3aaa')],
+      ['a space within the token', `${TOKEN.slice(0, 20)} ${TOKEN.slice(20)}`],
+      ['a trailing newline', `${TOKEN}\n`],
+      ['513 characters', `MARKER7f3a${'A'.repeat(503)}`],
+      ['a value that is not text', 42 as never],
+    ] as const;
+    const quiet = () => vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    it.each(invalid)(
+      'starts with %s, answering /health and the relay as without one',
+      async (_, token) => {
+        quiet();
+        const ignored = createApp(config, undefined, { operator: operator({ token }) });
+        const none = createApp(config, undefined, { operator: operator({ token: undefined }) });
+        expect((await ignored.request('/health')).status).toBe(200);
+        for (const path of [responder(FLEET), responder(UNLISTED), '/openapi.json']) {
+          expect(await snapshot(await ignored.request(path))).toStrictEqual(
+            await snapshot(await none.request(path)),
+          );
+        }
+        const helloAt = (each: typeof app) =>
+          each.request(sessions(FLEET), {
+            method: 'POST',
+            body: object('hello'),
+            headers: { 'content-type': SIGNED_OBJECT },
+          });
+        expect(await snapshot(await helloAt(ignored))).toStrictEqual(
+          await snapshot(await helloAt(none)),
+        );
+      },
+    );
+
+    it.each(invalid)(
+      'answers the status, with %s, exactly as an unknown path, its own value as the token included',
+      async (_, token) => {
+        quiet();
+        const ignored = createApp(config, undefined, { operator: operator({ token }) });
+        for (const method of ['GET', 'HEAD', 'POST']) {
+          for (const headers of [
+            {},
+            { authorization: `Bearer ${String(token)}` },
+            { authorization: `Bearer ${String(token).trim()}` },
+            asOperator().headers,
+          ]) {
+            const res = await ignored.request(STATUS, { method, headers });
+            expect(await snapshot(res)).toStrictEqual(await unknownPath(method));
+          }
+        }
+      },
+    );
+
+    it('logs the setting once for each edge built, never the value, nor anything a request sent', async () => {
+      const log = quiet();
+      const ignored = createApp(config, undefined, { operator: operator({ token: 'MARKER7f3a' }) });
+      expect(log.mock.calls).toStrictEqual([['neuron_config_error', 'operator_token']]);
+      for (const path of ['/health', STATUS, '/nope', responder(FLEET)]) {
+        await ignored.request(path, asOperator());
       }
-    }
+      expect(log).toHaveBeenCalledTimes(1);
+      createApp(config, undefined, { operator: operator({ token: 'MARKER7f3a' }) });
+      expect(log.mock.calls).toStrictEqual([
+        ['neuron_config_error', 'operator_token'],
+        ['neuron_config_error', 'operator_token'],
+      ]);
+      expect(JSON.stringify(log.mock.calls)).not.toMatch(/MARKER|7f3a/);
+    });
+
+    it('logs nothing with a valid token, with no token, or with no operator status', () => {
+      const log = quiet();
+      operatorApp();
+      operatorApp({ token: undefined });
+      createApp(config);
+      expect(log).not.toHaveBeenCalled();
+    });
+
+    describe('metrics', () => {
+      const recordedWith = (token: string | undefined) => {
+        const samples: [string, unknown, number][] = [];
+        const records: AnsweredRequest[] = [];
+        const sink: MetricsSink = {
+          increment: (family, labels, amount = 1) =>
+            samples.push([family.exportedName, labels, amount]),
+          observe: () => undefined,
+          request: (answered) => records.push(answered),
+        };
+        const limiter = tokenBucket({
+          capacity: 1,
+          refillPerSecond: 1 / 86_400,
+          maxKeys: 16,
+          clock: () => 0,
+        });
+        const counted = createApp(config, sink, {
+          limits: { ...noLimits, address: { take: async (key) => limiter.take(key) } },
+          clientAddress: (c) => c.req.header('x-client-address'),
+          operator: operator({ token }),
+        });
+        return { app: counted, samples, records };
+      };
+      /** One request to every kind of path, the last refused by its address's limit. */
+      const everyPath = async (each: typeof app) => {
+        const statuses = [];
+        for (const [path, init] of [
+          ['/health', {}],
+          ['/openapi.json', {}],
+          [responder(FLEET), {}],
+          [responder(UNLISTED), {}],
+          [
+            sessions(FLEET),
+            {
+              method: 'POST',
+              body: object('hello'),
+              headers: { 'content-type': SIGNED_OBJECT },
+            },
+          ],
+          [frames(FLEET), { method: 'PUT' }],
+          [STATUS, asOperator()],
+          ['/nope', {}],
+          [STATUS, { headers: { 'x-client-address': '192.0.2.10' } }],
+          ['/nope', { headers: { 'x-client-address': '192.0.2.10' } }],
+        ] as const) {
+          statuses.push((await each.request(path, init as RequestInit)).status);
+        }
+        return statuses;
+      };
+      const configErrors = (samples: [string, unknown, number][]) =>
+        samples.filter(([name]) => name === 'neuron_edge_config_errors_total');
+
+      it('counts every request it answers, on every path, once, by its setting', async () => {
+        quiet();
+        const { app: counted, samples, records } = recordedWith('MARKER7f3a');
+        const statuses = await everyPath(counted);
+        expect(statuses).toStrictEqual([200, 200, 503, 404, 503, 405, 404, 404, 404, 429]);
+        expect(configErrors(samples)).toStrictEqual(
+          statuses.map(() => ['neuron_edge_config_errors_total', { setting: 'operator_token' }, 1]),
+        );
+        expect(records).toHaveLength(statuses.length);
+        for (const record of records) {
+          expect(record.configErrors).toStrictEqual(['operator_token']);
+        }
+        const written = JSON.stringify([samples, records]);
+        expect(written).not.toMatch(/MARKER|7f3a/);
+      });
+
+      it.each([
+        ['a valid token', TOKEN],
+        ['no token', undefined],
+      ])('counts nothing with %s', async (_, token) => {
+        const { app: counted, samples, records } = recordedWith(token);
+        await everyPath(counted);
+        expect(configErrors(samples)).toStrictEqual([]);
+        expect(records.length).toBeGreaterThan(0);
+        for (const record of records) expect(record).not.toHaveProperty('configErrors');
+      });
+
+      it('keeps the count in a registry, the token in no sample', async () => {
+        quiet();
+        const registry = new MetricRegistry(neuronCatalogue, 1_700_000_000);
+        const counted = createApp(
+          config,
+          {
+            increment: (family, labels, amount) => registry.increment(family, labels, amount),
+            observe: (family, seconds, labels) => registry.observe(family, seconds, labels),
+          },
+          { operator: operator({ token: 'MARKER7f3a' }) },
+        );
+        await counted.request('/health');
+        await counted.request(STATUS, { headers: { authorization: 'Bearer MARKER7f3a' } });
+        const text = encodePrometheusText(registry.snapshot(1_700_000_100));
+        expect(text).toContain('neuron_edge_config_errors_total{setting="operator_token"} 2');
+        expect(text).not.toMatch(/MARKER|7f3a/);
+      });
+    });
   });
 
   describe('behind the address limit', () => {

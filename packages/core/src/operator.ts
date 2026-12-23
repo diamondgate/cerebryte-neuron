@@ -3,6 +3,10 @@
 // operator token"). It is the deployment's, from its secret store, never its configuration. It
 // grants nothing but reading that status: it is not admission, and no fleet's verifier knows it.
 //
+// An invalid token is taken as none: it leaves the status answering no one, its own value
+// included, and the edge counts it, rather than failing to start. A secret store may take a
+// value without the deployment's own check of it, and a mistyped token must not stop the relay.
+//
 // The token is checked by its SHA-256, the configured one hashed once, and the two digests compared
 // in constant time, so the comparison neither stops at the first differing byte nor tells the
 // token's length. Every check does the same work, one digest and one comparison, whether a token
@@ -38,7 +42,7 @@ const STAND_IN = 'no operator token'.padEnd(MINIMUM_OPERATOR_TOKEN_LENGTH, '.');
  * The operator token as the deployment gives it: undefined when it gives none, which leaves the
  * operator status answering no one. A token given must be 43 to 512 base64url characters, or 64
  * to 512 when every one is a hex digit, with nothing else, whitespace included. Throws ConfigError,
- * never quoting the value, so a deployment with an invalid token does not start.
+ * never quoting the value, when it is not.
  */
 export function parseOperatorToken(value: unknown): string | undefined {
   if (value === undefined) return undefined;
@@ -56,19 +60,36 @@ export function parseOperatorToken(value: unknown): string | undefined {
   return value;
 }
 
+/** The operator token the deployment gives, as the edge takes it. */
+export interface OperatorToken {
+  /** The token; undefined when the deployment gives none, or one that is invalid. */
+  readonly token: string | undefined;
+  /** Whether the deployment gives a token that is invalid, and so taken as none. */
+  readonly invalid: boolean;
+}
+
+/** The operator token `value` gives, read as parseOperatorToken does, an invalid one as none. */
+export function operatorToken(value: unknown): OperatorToken {
+  try {
+    return { token: parseOperatorToken(value), invalid: false };
+  } catch {
+    return { token: undefined, invalid: true };
+  }
+}
+
 /** Whether an Authorization header holds the operator token. */
 export type OperatorCheck = (authorization: string | null) => Promise<boolean>;
 
 /**
  * The check for `token`, validated as parseOperatorToken does; one that passes nothing when there
- * is no token. It takes an Authorization header of the `Bearer` scheme, in any case (RFC 9110,
- * section 11.1), one space and the token, and nothing else; a header longer than any token could
- * make is refused unread. Each check hashes once and compares once: what was presented, or the
- * stand-in when nothing well-formed was, against the token's digest, or the stand-in's when there
- * is no token.
+ * is no token, or an invalid one, which is checked exactly as none. It takes an Authorization
+ * header of the `Bearer` scheme, in any case (RFC 9110, section 11.1), one space and the token,
+ * and nothing else; a header longer than any token could make is refused unread. Each check hashes
+ * once and compares once: what was presented, or the stand-in when nothing well-formed was,
+ * against the token's digest, or the stand-in's when there is no valid token.
  */
 export function operatorCheck(token: string | undefined): OperatorCheck {
-  const configured = parseOperatorToken(token);
+  const configured = operatorToken(token).token;
   const expected = sha256(configured ?? STAND_IN);
   // Awaited by each check, so a failure is seen there; this only keeps it from going unhandled.
   expected.catch(() => undefined);

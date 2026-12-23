@@ -25,6 +25,11 @@
 // and counted exactly as an unknown path, so that no one without the token can tell it is there;
 // only the address limit, which comes before every path, answers first. It is the edge's one
 // operator surface, and it only reads: the fleet allowlist is configuration, never an API.
+//
+// An invalid operator token switches the status off, rather than the edge: it is taken as no
+// token, so the status answers no one, its own value included, and the relay goes on. The edge
+// logs the setting's name once as it is built, never its value, and counts every request it
+// answers meanwhile, on every path, so that any dashboard shows it.
 import { createRoute, OpenAPIHono, type RouteConfig, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import { errorName } from './error-name.js';
@@ -33,18 +38,20 @@ import { clientAddressKey } from './limits/address.js';
 import { type GuardedLimiter, guardedLimits, noLimits, type RateLimits } from './limits/limiter.js';
 import {
   edgeBodyBytesTotal,
+  edgeConfigErrorsTotal,
   edgeInternalErrorsTotal,
   edgeLimitErrorsTotal,
   type EdgeOperation,
   edgeRejectsTotal,
   edgeRequestSeconds,
   edgeRequestsTotal,
+  type EdgeSetting,
   edgeStatuses,
   errorClass,
   type ErrorClass,
 } from './metrics/catalogue.js';
 import { discardMetrics, guardedSink, type MetricsSink } from './metrics/sink.js';
-import { operatorCheck } from './operator.js';
+import { operatorCheck, operatorToken } from './operator.js';
 import { type EdgeReason, problem, problemResponses } from './problem.js';
 import { toHex } from './protocol/bytes.js';
 import {
@@ -280,7 +287,8 @@ export interface EdgeOptions {
 export interface OperatorOptions {
   /**
    * The operator token, from the deployment's secret store; undefined leaves the status answering
-   * no one. An invalid one throws ConfigError, so the deployment does not start.
+   * no one, and so does an invalid one, which the edge logs by the setting's name as it is built
+   * and counts in edge_config_errors_total for every request it answers.
    */
   readonly token: string | undefined;
   /** Which of the edge's rate limits the deployment binds. */
@@ -297,7 +305,12 @@ export function createApp(
 ) {
   const sink = guardedSink(metrics);
   const guarded = guardedLimits(limits);
-  const isOperator = operatorCheck(operator?.token);
+  const token = operatorToken(operator?.token);
+  const isOperator = operatorCheck(token.token);
+  const configErrors: readonly EdgeSetting[] = token.invalid ? ['operator_token'] : [];
+  // The setting's name only, never its value. The generic binary's operator keeps this line; the
+  // Worker stores no log, so its metrics count every request answered meanwhile.
+  for (const setting of configErrors) console.error('neuron_config_error', setting);
   // The status holds nothing of a request, so it is made once. There is no metrics endpoint here:
   // on Cloudflare the metrics are in Analytics Engine, and the generic binary will serve them on
   // its loopback listener, never on the edge.
@@ -324,7 +337,7 @@ export function createApp(
     const started = performance.now();
     c.set('operation', 'not_found');
     await next();
-    record(sink, c, (performance.now() - started) / 1000);
+    record(sink, c, (performance.now() - started) / 1000, configErrors);
   });
 
   // The address limit, before the fleet check, so that its refusal says nothing of which fleets
@@ -413,10 +426,16 @@ function refuse(c: EdgeContext, reason: EdgeReason, allow?: string): Response {
 }
 
 /**
- * Counts an answered request, every label from the catalogue's closed sets: nothing it sent. Its
- * samples come first, then the request as one record, for a sink that keeps one per request.
+ * Counts an answered request, and each setting that was invalid and switched off as it was, every
+ * label from the catalogue's closed sets: nothing it sent. Its samples come first, then the
+ * request as one record, for a sink that keeps one per request.
  */
-function record(sink: MetricsSink, c: EdgeContext, seconds: number): void {
+function record(
+  sink: MetricsSink,
+  c: EdgeContext,
+  seconds: number,
+  configErrors: readonly EdgeSetting[],
+): void {
   const operation = c.get('operation');
   const code = String(c.res.status);
   const status = (edgeStatuses as readonly string[]).includes(code) ? code : 'other';
@@ -427,6 +446,7 @@ function record(sink: MetricsSink, c: EdgeContext, seconds: number): void {
   if (error !== undefined) sink.increment(edgeInternalErrorsTotal, { operation, error });
   const limitErrors = c.get('limitErrors');
   if (limitErrors !== undefined) sink.increment(edgeLimitErrorsTotal, { operation }, limitErrors);
+  for (const setting of configErrors) sink.increment(edgeConfigErrorsTotal, { setting });
   sink.observe(edgeRequestSeconds, seconds, { operation });
   const bytes = c.get('bodyBytes');
   if (bytes !== undefined) sink.increment(edgeBodyBytesTotal, { operation }, bytes);
@@ -438,6 +458,7 @@ function record(sink: MetricsSink, c: EdgeContext, seconds: number): void {
     bodyBytes: bytes ?? 0,
     ...(error === undefined ? {} : { error }),
     ...(limitErrors === undefined ? {} : { limitErrors }),
+    ...(configErrors.length === 0 ? {} : { configErrors }),
   });
 }
 

@@ -14,6 +14,7 @@ export { tokenBucket } from './limits/token-bucket.js';
 export type { TokenBucketOptions } from './limits/token-bucket.js';
 export {
   edgeBodyBytesTotal,
+  edgeConfigErrorsTotal,
   edgeInternalErrorsTotal,
   edgeLimitErrorsTotal,
   edgeRejectsTotal,
