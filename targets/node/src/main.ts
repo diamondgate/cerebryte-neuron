@@ -4,7 +4,8 @@
 // wrong, never its value; so does a listener that cannot listen, by its error's code. It logs, on
 // stdout, the number of fleets it serves and where each listener listens, and nothing else of its
 // configuration. On SIGTERM or SIGINT it stops taking connections, lets the requests in flight
-// finish for up to SHUTDOWN_GRACE_MS, closes what is left, and exits 0.
+// finish for up to SHUTDOWN_GRACE_MS, closes what is left, and exits 0; a second signal while it
+// stops exits 1 at once.
 import { ConfigError, MetricRegistry, neuronCatalogue } from '@cerebryte-neuron/core';
 import type { AddressInfo } from 'node:net';
 import { startingLimits } from './limits.js';
@@ -43,7 +44,7 @@ console.log('neuron_listening', 'operator', where(neuron.operatorAddress));
 let stopping = false;
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.on(signal, () => {
-    if (stopping) return;
+    if (stopping) process.exit(1);
     stopping = true;
     console.log('neuron_stopping', signal);
     void neuron.close(SHUTDOWN_GRACE_MS).then(() => {

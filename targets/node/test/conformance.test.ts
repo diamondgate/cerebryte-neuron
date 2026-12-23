@@ -37,6 +37,7 @@ const neuron = (limits: ReturnType<typeof startingLimits>, trustedProxies: strin
     trustedProxies: parseTrustedProxies(trustedProxies),
     limits,
     metrics: new MetricRegistry(neuronCatalogue, 0),
+    maxConnections: 1024,
   });
 
 const unaddressed = await neuron(

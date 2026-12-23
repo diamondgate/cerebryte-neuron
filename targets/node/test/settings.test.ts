@@ -30,6 +30,7 @@ describe('readSettings', () => {
     expect(settings.listen).toStrictEqual({ host: '127.0.0.1', port: 8080 });
     expect(settings.operatorListen).toStrictEqual({ host: '127.0.0.1', port: 9090 });
     expect(settings.trustedProxies.blocks).toStrictEqual([]);
+    expect(settings.maxConnections).toBe(1024);
   });
 
   it('takes an empty setting as unset', () => {
@@ -37,10 +38,29 @@ describe('readSettings', () => {
       NEURON_LISTEN: '',
       NEURON_OPERATOR_LISTEN: '',
       NEURON_TRUSTED_PROXIES: '',
+      NEURON_MAX_CONNECTIONS: '',
     });
     expect(settings.listen).toStrictEqual({ host: '127.0.0.1', port: 8080 });
     expect(settings.operatorListen).toStrictEqual({ host: '127.0.0.1', port: 9090 });
+    expect(settings.maxConnections).toBe(1024);
   });
+
+  it.each([
+    ['1', 1],
+    ['512', 512],
+    ['65535', 65535],
+  ])('holds the public listener to NEURON_MAX_CONNECTIONS %s', (text, connections) => {
+    expect(read({ NEURON_MAX_CONNECTIONS: text }).maxConnections).toBe(connections);
+  });
+
+  it.each(['0', '65536', '100000', '-1', '+5', '05', '1.5', '1e3', '0x10', ' 5', '5 ', MARKER])(
+    'refuses NEURON_MAX_CONNECTIONS %o, never quoting it',
+    (text) => {
+      expect(refusal({ NEURON_MAX_CONNECTIONS: text })).toBe(
+        'NEURON_MAX_CONNECTIONS is not an integer from 1 to 65535',
+      );
+    },
+  );
 
   it.each([
     ['0.0.0.0:8080', { host: '0.0.0.0', port: 8080 }],
@@ -106,6 +126,15 @@ describe('readSettings', () => {
       'NEURON_TRUSTED_PROXIES: trusted proxies: entry 2 is not an IP address or a CIDR block',
     );
   });
+
+  it.each(['0.0.0.0/0', '::/0', '::ffff:0:0/96'])(
+    'refuses trusted proxies of %s, which trusts every client',
+    (block) => {
+      expect(refusal({ NEURON_TRUSTED_PROXIES: `127.0.0.1, ${block}` })).toBe(
+        'NEURON_TRUSTED_PROXIES: trusted proxies: entry 2 trusts every client',
+      );
+    },
+  );
 
   it.each([undefined, ''])('refuses NEURON_FLEETS set to %o', (fleets) => {
     expect(refusal({ NEURON_FLEETS: fleets })).toBe('NEURON_FLEETS is not set');

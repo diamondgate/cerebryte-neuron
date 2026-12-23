@@ -11,11 +11,20 @@
 // and all of it within REQUEST_TIMEOUT_MS, checked every CONNECTIONS_CHECKING_INTERVAL_MS. An idle
 // connection is kept KEEP_ALIVE_TIMEOUT_MS, Node's own default: a proxy in front should keep its
 // idle connections to the binary no longer. Headers are bounded by Node's maxHeaderSize, 16 KiB.
-import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+//
+// The public listener holds no more than `maxConnections` connections at once: one past them is
+// closed as it is accepted, and counted in http_errors_total as connection_cap. There is no cap
+// per client: a connection's client is known only from its requests, and behind a proxy every
+// connection has the proxy's peer, so a cap per peer would be one cap for every client.
+//
+// Shutting down, both listeners stop taking connections and close those with no request being
+// answered on them, even one yet to send its first; the rest have the grace to finish.
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo, Socket } from 'node:net';
 import {
   createApp,
   forwardedClientAddress,
+  type HttpError,
   httpErrorsTotal,
   isLoopbackAddress,
   type MetricRegistry,
@@ -42,6 +51,8 @@ export interface NeuronOptions {
   readonly limits: RateLimits;
   /** Where the edge and the server count, and what the operator listener serves. */
   readonly metrics: MetricRegistry;
+  /** The most connections the public listener holds at once. */
+  readonly maxConnections: number;
 }
 
 /** A running Neuron. */
@@ -84,8 +95,11 @@ export async function startNeuron(options: NeuronOptions): Promise<Neuron> {
   });
   let closing = false;
   const edge = listener();
-  serveEdge(edge, (request, env) => app.fetch(request, env), {
-    count: (error) => metrics.increment(httpErrorsTotal, { error }),
+  edge.maxConnections = options.maxConnections;
+  const count = (error: HttpError) => metrics.increment(httpErrorsTotal, { error });
+  edge.on('drop', () => count('connection_cap'));
+  const served = serveEdge(edge, (request, env) => app.fetch(request, env), {
+    count,
     closing: () => closing,
   });
   const bound = {
@@ -93,7 +107,11 @@ export async function startNeuron(options: NeuronOptions): Promise<Neuron> {
     metrics: 'bound',
   } as const;
   const operator = listener();
-  operator.on('request', operatorHandler(operatorStatusBody(config, bound), metrics));
+  const operatorConnections = new Map<Socket, { answering: number }>();
+  operator.on('connection', (socket: Socket) => {
+    operatorConnections.set(socket, { answering: 0 });
+    socket.once('close', () => operatorConnections.delete(socket));
+  });
 
   try {
     await listen(edge, options.listen);
@@ -102,16 +120,31 @@ export async function startNeuron(options: NeuronOptions): Promise<Neuron> {
     await Promise.all([edge, operator].map(stop));
     throw error;
   }
+  const operatorAddress = operator.address() as AddressInfo;
+  const handle = operatorHandler(operatorStatusBody(config, bound), metrics, operatorAddress);
+  operator.on('request', (incoming: IncomingMessage, res: ServerResponse) => {
+    const connection = operatorConnections.get(incoming.socket);
+    if (connection) {
+      connection.answering++;
+      res.once('close', () => connection.answering--);
+    }
+    handle(incoming, res);
+  });
 
   return {
     address: edge.address() as AddressInfo,
-    operatorAddress: operator.address() as AddressInfo,
+    operatorAddress,
     async close(graceMs) {
       closing = true;
       const timer = setTimeout(() => {
         for (const server of [edge, operator]) server.closeAllConnections();
       }, graceMs);
-      await Promise.all([edge, operator].map(stop));
+      const stopped = Promise.all([edge, operator].map(stop));
+      served.closeIdle();
+      for (const [socket, { answering }] of operatorConnections) {
+        if (answering === 0) socket.destroy();
+      }
+      await stopped;
       clearTimeout(timer);
     },
   };

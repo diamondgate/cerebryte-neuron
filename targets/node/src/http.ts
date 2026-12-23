@@ -26,15 +26,35 @@
 // 400 with no body, and every answer given while the server shuts down.
 //
 // These answers come before the edge's checks, its address limit included: a request the parser
-// refuses costs its sender a connection, and the edge nothing.
+// refuses costs its sender a connection, and the edge nothing. A refusal that would overtake an
+// answer still being given on its connection, to a request pipelined before it, waits for it.
+//
+// Every request reaches the edge with its connection's peer, taken as the connection is accepted,
+// for the address limits to key: a connection whose peer is not an address, as when it was reset
+// before it was accepted, is closed unanswered, and never reaches the edge without one.
+//
+// The bodies being read are held to BODY_BUDGET bytes in all. Each request with a body reserves,
+// before the edge sees it, its declared length, or, undeclared, more than the edge reads of any,
+// and returns it once the edge has answered. A request that would take the bodies past the budget
+// is answered 503 with Retry-After and no body, closing its connection once the rest of its body
+// is dropped, and counted as body_budget: no reason of the edge's says the server is busy.
+//
+// Transfer-Encoding is Node's to parse, and the proxy's in front too: the proxy must send the
+// binary one framing of each body it forwards, normalizing Transfer-Encoding, so that the two
+// never read one request two ways. A guide to running the binary behind a proxy must say so.
 import { STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
-import { errorName, type HttpError } from '@cerebryte-neuron/core';
+import {
+  errorName,
+  type HttpError,
+  isPeerAddress,
+  RETRY_AFTER_SECONDS,
+} from '@cerebryte-neuron/core';
 
 /** What the edge is given beside each request. */
 export interface SocketEnv {
-  /** The socket's peer, as Node gives it. */
-  readonly peer: string | undefined;
+  /** The connection's peer, as Node gave it when the connection was accepted. */
+  readonly peer: string;
 }
 
 /** The edge, as core's createApp makes it. */
@@ -48,11 +68,31 @@ export interface EdgeServing {
   readonly closing: () => boolean;
 }
 
+/** What serveEdge gives back. */
+export interface ServedEdge {
+  /** Closes every connection with no request being answered on it, for a server shutting down. */
+  closeIdle(): void;
+}
+
 /** The origin every request's URL is given: one that never resolves (RFC 6761). */
 const ORIGIN = 'http://neuron.invalid';
 
 /** How much of a body may wait for the edge to read it. */
 const BODY_HIGH_WATER_MARK = 64 << 10;
+
+/**
+ * The most body bytes the requests being read may hold at once: 256 MiB, some 60 frames of the
+ * largest size. The edge's buffer for a body holds at most twice what has arrived, and three times
+ * while it grows, besides what waits for it here; measured, a frame read costs about one and a half
+ * times its bytes. So the bodies cost about 400 MB at most, and briefly more.
+ */
+const BODY_BUDGET = 256 << 20;
+
+/**
+ * More than the edge reads of any body, which an undeclared length reserves: 5 MiB, past a frame
+ * of the largest size, 4 MiB and its framing, and a chunk past that.
+ */
+const MAXIMUM_HELD = 5 << 20;
 
 /** The most body bytes dropped after an answer: more than any body the edge takes. */
 const DRAIN_LIMIT = 8 << 20;
@@ -62,84 +102,175 @@ const LINGER_MS = 2_000;
 
 /** A request the edge is answering, whose body may yet fail. */
 interface Exchange {
+  readonly incoming: IncomingMessage;
   /** Fails the request's body, should the edge still be reading it, and closes after the answer. */
   fail(): void;
 }
 
+/** What serveEdge keeps of one connection. */
+interface Connection {
+  /** Its peer, as Node gave it when it was accepted. */
+  readonly peer: string | undefined;
+  /** How many of its answers are yet to be given whole. */
+  unfinished: number;
+  /** The request last parsed on it, while the edge answers it. */
+  exchange?: Exchange;
+  /** Whether it is dropping the rest of a body after its answer. */
+  draining: boolean;
+  /** The parser's refusal, waiting for the answers before it. */
+  refusal?: string;
+}
+
+/** What answer() writes. */
+interface Answer {
+  readonly status: number;
+  readonly headers?: Headers;
+  readonly payload?: Uint8Array;
+  /** Whether the connection closes after it. */
+  readonly close: boolean;
+  /** Whether the parser failed the request's body, so that it will never arrive whole. */
+  readonly failed: boolean;
+}
+
 /** Serves `edge` on `server`. */
-export function serveEdge(server: Server, edge: Edge, { count, closing }: EdgeServing): void {
-  /** The request each connection's parser is on, while the edge answers it. */
-  const exchanges = new WeakMap<Socket, Exchange>();
-  /** The connections dropping the rest of a body after its answer. */
-  const draining = new WeakSet<Socket>();
+export function serveEdge(server: Server, edge: Edge, { count, closing }: EdgeServing): ServedEdge {
+  const connections = new Map<Socket, Connection>();
+  /** The body bytes reserved by the requests being read. */
+  let held = 0;
+
+  server.on('connection', (socket: Socket) => {
+    connections.set(socket, { peer: socket.remoteAddress, unfinished: 0, draining: false });
+    socket.once('close', () => connections.delete(socket));
+  });
 
   server.on('request', (incoming: IncomingMessage, res: ServerResponse) => {
-    answer(incoming, res).catch((error: unknown) => {
+    const socket = incoming.socket;
+    const connection = connections.get(socket);
+    if (connection === undefined) {
+      socket.destroy();
+      return;
+    }
+    connection.unfinished++;
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      connection.unfinished--;
+      if (connection.unfinished === 0 && connection.refusal !== undefined) {
+        refuse(socket, connection.refusal);
+      }
+    };
+    res.once('finish', finish);
+    res.once('close', finish);
+    answer(incoming, res, connection).catch((error: unknown) => {
       // Writing the answer failed: the connection cannot be trusted to carry another.
       console.error('neuron_internal_error', errorName(error));
-      incoming.socket.destroy();
+      socket.destroy();
     });
   });
 
   server.on('clientError', (error: Error, socket: Socket) => {
     const kind = httpError(error);
     count(kind);
-    const exchange = exchanges.get(socket);
-    if (exchange) {
-      exchange.fail();
+    const connection = connections.get(socket);
+    // The parser is on the request the edge is answering until it has read that request whole;
+    // after, what it failed is a request of its own.
+    if (connection?.exchange && !connection.exchange.incoming.complete) {
+      connection.exchange.fail();
       if (kind === 'reset') socket.destroy();
       return;
     }
-    if (kind === 'reset' || draining.has(socket) || !socket.writable) {
+    if (kind === 'reset' || connection?.draining || !socket.writable) {
       socket.destroy();
       return;
     }
-    socket.end(refusal(kind, error));
-    setTimeout(() => socket.destroy(), LINGER_MS).unref();
+    if (connection && connection.unfinished > 0) {
+      connection.refusal = refusal(kind, error);
+      return;
+    }
+    refuse(socket, refusal(kind, error));
   });
 
-  async function answer(incoming: IncomingMessage, res: ServerResponse): Promise<void> {
+  async function answer(
+    incoming: IncomingMessage,
+    res: ServerResponse,
+    connection: Connection,
+  ): Promise<void> {
     const socket = incoming.socket;
+    res.on('error', () => undefined);
+    const peer = connection.peer;
+    if (peer === undefined || !isPeerAddress(peer)) {
+      count('reset');
+      socket.destroy();
+      return;
+    }
     const method = incoming.method ?? 'GET';
-    const body = method === 'GET' || method === 'HEAD' ? undefined : bodyOf(incoming);
+    const bodiless = method === 'GET' || method === 'HEAD';
+    const reserved = bodiless ? 0 : reservation(incoming);
+    if (held + reserved > BODY_BUDGET) {
+      count('body_budget');
+      const headers = new Headers({ 'retry-after': String(RETRY_AFTER_SECONDS) });
+      write(incoming, res, { status: 503, headers, close: true, failed: false }, undefined);
+      return;
+    }
+    // Held until the edge has answered: by then it has read all of the body it reads, and what it
+    // read is gone with its answer.
+    held += reserved;
+    const body = bodiless ? undefined : bodyOf(incoming);
     let failed = false;
     const exchange: Exchange = {
+      incoming,
       fail() {
         failed = true;
         body?.fail();
       },
     };
-    exchanges.set(socket, exchange);
-    res.on('error', () => undefined);
-    let status: number;
-    let headers: Headers | undefined;
-    let payload: Uint8Array | undefined;
+    connection.exchange = exchange;
+    let result: Omit<Answer, 'failed'>;
     try {
       const request = toRequest(incoming, method, body?.stream);
       try {
-        const response = await edge(request, { peer: socket.remoteAddress });
-        status = response.status;
-        headers = response.headers;
-        payload = response.body ? new Uint8Array(await response.arrayBuffer()) : undefined;
+        const response = await edge(request, { peer });
+        const payload = response.body ? new Uint8Array(await response.arrayBuffer()) : undefined;
+        result = {
+          status: response.status,
+          headers: response.headers,
+          ...(payload ? { payload } : {}),
+          close: false,
+        };
       } catch (error) {
         // The error's name only, as the edge logs its own: its message could carry the request.
         console.error('neuron_internal_error', errorName(error));
-        status = 500;
+        result = { status: 500, close: true };
       }
     } catch {
       // A request the Fetch API cannot carry: a target not of the origin form, or a method it
       // forbids, such as TRACE.
       count('other');
-      status = 400;
+      result = { status: 400, close: true };
     }
-    if (exchanges.get(socket) === exchange) exchanges.delete(socket);
-    if (res.destroyed || socket.destroyed) return;
-    const close = failed || closing() || headers === undefined;
+    held -= reserved;
+    if (connection.exchange === exchange) delete connection.exchange;
+    write(incoming, res, { ...result, close: result.close || failed, failed }, body);
+  }
+
+  /**
+   * Writes `answer`. A body not yet arrived whole is drained before the exchange ends, unless the
+   * parser failed it, when it never will.
+   */
+  function write(
+    incoming: IncomingMessage,
+    res: ServerResponse,
+    { status, headers, payload, close, failed }: Answer,
+    body: Body | undefined,
+  ): void {
+    const socket = incoming.socket;
+    const connection = connections.get(socket);
+    if (res.destroyed || socket.destroyed || connection === undefined) return;
     res.statusCode = status;
     headers?.forEach((value, name) => res.setHeader(name, value));
-    if (method !== 'HEAD') res.setHeader('content-length', payload?.byteLength ?? 0);
-    if (close) res.setHeader('connection', 'close');
-    // A body the parser failed will not arrive whole, so there is nothing to drain.
+    if (incoming.method !== 'HEAD') res.setHeader('content-length', payload?.byteLength ?? 0);
+    if (close || closing()) res.setHeader('connection', 'close');
     if (failed || incoming.complete) {
       res.end(payload);
       return;
@@ -147,32 +278,65 @@ export function serveEdge(server: Server, edge: Edge, { count, closing }: EdgeSe
     body?.release();
     if (payload) res.write(payload);
     else res.flushHeaders();
-    drain(incoming, socket, () => res.end());
+    drain(incoming, socket, connection, () => res.end());
   }
 
   /**
    * Reads and drops the rest of `incoming`'s body, then calls `done`; closes the connection
    * instead once more than DRAIN_LIMIT bytes are dropped.
    */
-  function drain(incoming: IncomingMessage, socket: Socket, done: () => void): void {
-    draining.add(socket);
+  function drain(
+    incoming: IncomingMessage,
+    socket: Socket,
+    connection: Connection,
+    done: () => void,
+  ): void {
+    connection.draining = true;
     let dropped = 0;
     incoming.on('data', (chunk: Buffer) => {
       dropped += chunk.byteLength;
       if (dropped > DRAIN_LIMIT) socket.destroy();
     });
     incoming.once('end', () => {
-      draining.delete(socket);
+      connection.draining = false;
       done();
     });
     incoming.resume();
   }
+
+  return {
+    closeIdle() {
+      for (const [socket, { unfinished }] of connections) if (unfinished === 0) socket.destroy();
+    },
+  };
+}
+
+/** Writes the parser's refusal to `socket` and closes it, giving the answer time to arrive. */
+function refuse(socket: Socket, bytes: string): void {
+  if (!socket.writable) {
+    socket.destroy();
+    return;
+  }
+  socket.end(bytes);
+  setTimeout(() => socket.destroy(), LINGER_MS).unref();
+}
+
+/**
+ * The body bytes `incoming` reserves: its declared length, at most MAXIMUM_HELD, which is all an
+ * undeclared body reserves; none when it has no body.
+ */
+function reservation(incoming: IncomingMessage): number {
+  const declared = incoming.headers['content-length'];
+  if (declared !== undefined && /^[0-9]+$/.test(declared)) {
+    return Math.min(Number(declared), MAXIMUM_HELD);
+  }
+  return incoming.headers['transfer-encoding'] === undefined ? 0 : MAXIMUM_HELD;
 }
 
 /** A request's body as the edge reads it. */
 interface Body {
   readonly stream: ReadableStream<Uint8Array>;
-  /** Errors the stream, unless the parser has read the body whole. */
+  /** Errors the stream, should its end not have reached it. */
   fail(): void;
   /** Stops taking the body into the stream, for it to be drained. */
   release(): void;
@@ -180,8 +344,8 @@ interface Body {
 
 /**
  * `incoming`'s body as a stream the edge reads at its own pace: no more than
- * BODY_HIGH_WATER_MARK bytes wait for it. It errors when the body does not arrive whole, and when
- * failed before it has; cancelled, it stops taking the body, as when released.
+ * BODY_HIGH_WATER_MARK bytes wait for it. It errors when failed, or closed, before its end reached
+ * it; cancelled, it stops taking the body, as when released.
  */
 function bodyOf(incoming: IncomingMessage): Body {
   let open = true;
@@ -194,17 +358,16 @@ function bodyOf(incoming: IncomingMessage): Body {
     open = false;
     incoming.off('data', onData);
     incoming.off('end', onEnd);
-    incoming.off('close', fail);
-    incoming.off('error', fail);
+    incoming.off('close', cut);
+    incoming.off('error', cut);
   };
   function onEnd() {
     detach();
     controller?.close();
   }
-  function fail() {
-    // A body the parser has read whole stands, though its end is yet to reach the stream: what
-    // failed is what came after it on the connection.
-    if (!open || incoming.complete) return;
+  /** Errors the stream, should its end not have reached it. */
+  function cut() {
+    if (!open) return;
     detach();
     controller?.error(new Error('the request body did not arrive whole'));
   }
@@ -214,9 +377,10 @@ function bodyOf(incoming: IncomingMessage): Body {
         controller = c;
         incoming.on('data', onData);
         incoming.on('end', onEnd);
-        // A body that closes before it ends was cut short; its error is the same.
-        incoming.on('close', fail);
-        incoming.on('error', fail);
+        // A body that closes before its end reached the stream never will: whether cut short, or
+        // read whole by the parser and lost with its connection before the edge read it.
+        incoming.on('close', cut);
+        incoming.on('error', cut);
       },
       pull() {
         incoming.resume();
@@ -228,7 +392,7 @@ function bodyOf(incoming: IncomingMessage): Body {
     },
     new ByteLengthQueuingStrategy({ highWaterMark: BODY_HIGH_WATER_MARK }),
   );
-  return { stream, fail, release: detach };
+  return { stream, fail: cut, release: detach };
 }
 
 /**

@@ -1,7 +1,8 @@
 // The binary's listeners, in process, as startNeuron starts them, over real sockets: the client's
 // address the limits see, what Node's parser refuses and how, bodies cut short, reset or left
-// unread, shutting down, and the operator listener. The edge's contract is the conformance
-// suite's (conformance.test.ts).
+// unread, the caps on connections and on the bodies held, shutting down, and the operator
+// listener. The edge's contract is the conformance suite's (conformance.test.ts); how the bridge
+// orders and drops what it reads is http.test.ts's.
 import {
   allowAll,
   MetricRegistry,
@@ -10,7 +11,7 @@ import {
   parseTrustedProxies,
   type RateLimits,
 } from '@cerebryte-neuron/core';
-import { connect, createServer as createNetServer, type Socket } from 'node:net';
+import { connect, createServer as createNetServer } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import vector from '../../../spec/engine/session.json' with { type: 'json' };
 import { startingLimits } from '../src/limits.js';
@@ -43,7 +44,11 @@ const ELSEWHERE = '192.0.2.10';
 
 /** A Neuron as the binary starts one, on loopback, serving FLEET. */
 async function start(
-  options: { trustedProxies?: string | undefined; limits?: RateLimits } = {},
+  options: {
+    trustedProxies?: string | undefined;
+    limits?: RateLimits;
+    maxConnections?: number;
+  } = {},
 ): Promise<Neuron & { metrics: MetricRegistry }> {
   const metrics = new MetricRegistry(neuronCatalogue, 0);
   const neuron = await startNeuron({
@@ -55,6 +60,7 @@ async function start(
     ),
     limits: options.limits ?? startingLimits(() => 0),
     metrics,
+    maxConnections: options.maxConnections ?? 1024,
   });
   running.push(neuron);
   return Object.assign(neuron, { metrics });
@@ -110,6 +116,15 @@ function recording(): { keys: string[]; limits: RateLimits } {
   const address = { take: async (key: string) => (keys.push(key), true) };
   return { keys, limits: { address, addressSignIn: allowAll, fleetSignIn: allowAll } };
 }
+
+/** A hello for FLEET, whole, as bytes to write to a socket. */
+const hello = () =>
+  Buffer.concat([
+    Buffer.from(
+      `POST ${sessions} HTTP/1.1\r\nhost: a\r\ncontent-type: ${SIGNED_OBJECT}\r\ncontent-length: ${HELLO.length}\r\n\r\n`,
+    ),
+    HELLO,
+  ]);
 
 describe("the client's address", () => {
   const forwarded = (neuron: Neuron, ...values: string[]) => {
@@ -187,6 +202,41 @@ describe("the client's address", () => {
         'unset while a request came from loopback: clients behind a proxy share one allowance',
       ],
     ]);
+  });
+
+  it('is never missing from a hello whose connection was reset as it was sent', async () => {
+    const keys = { address: 0, addressSignIn: 0, fleetSignIn: 0 };
+    const counting = (name: keyof typeof keys) => ({
+      take: async () => (keys[name]++, true),
+    });
+    const neuron = await start({
+      limits: {
+        address: counting('address'),
+        addressSignIn: counting('addressSignIn'),
+        fleetSignIn: counting('fleetSignIn'),
+      },
+    });
+    const request = hello();
+    for (let i = 0; i < 50; i++) {
+      await new Promise<void>((resolve) => {
+        const socket = connect(neuron.address.port, '127.0.0.1', () =>
+          socket.write(request, () => {
+            socket.resetAndDestroy();
+            resolve();
+          }),
+        );
+        socket.on('error', () => resolve());
+      });
+    }
+    await settled();
+    // Each hello that reached the edge was keyed by its address; one with no peer never reached it.
+    expect(keys.address).toBe(keys.fleetSignIn);
+    expect(keys.addressSignIn).toBe(keys.fleetSignIn);
+    const reached = await sample(
+      neuron,
+      'neuron_edge_requests_total{operation="hello",status="503"}',
+    );
+    expect(keys.fleetSignIn).toBe(reached);
   });
 
   it('does not warn when a proxy is trusted', async () => {
@@ -317,23 +367,77 @@ describe('a body the edge answers before it arrives', () => {
     expect(both.match(/HTTP\/1\.1 \d{3} /g)).toStrictEqual(['HTTP/1.1 413 ', 'HTTP/1.1 200 ']);
     connection.socket.destroy();
   });
+});
 
-  it('closes the connection once more than 8 MiB of it are dropped', async () => {
-    const neuron = await start();
+describe('the connections held', () => {
+  it('are no more than the cap: one past it is closed as it is accepted, and counted', async () => {
+    const neuron = await start({ maxConnections: 2 });
+    const held = [raw(neuron.address.port), raw(neuron.address.port)];
+    await settled();
+    const past = raw(neuron.address.port);
+    await past.closed;
+    expect(past.received()).toBe('');
+    expect(await sample(neuron, 'neuron_http_errors_total{error="connection_cap"}')).toBe(1);
+    for (const connection of held) connection.socket.destroy();
+    await Promise.all(held.map(({ closed }) => closed));
+    await eventually(async () => (await get(neuron, '/health')).status === 200);
+  });
+});
+
+describe('the bodies held', () => {
+  /** A frame's length the edge takes: as many as fit in 256 MiB leave room for a hello. */
+  const length = (4 << 20) - 1024;
+  /** A frame of `length`, declared, whose body is yet to arrive. */
+  const stalled = (neuron: Neuron) => {
     const connection = raw(neuron.address.port);
     connection.socket.write(
-      `POST ${frames} HTTP/1.1\r\nhost: a\r\ncontent-type: ${SESSION_FRAME}\r\ncontent-length: ${2 ** 40}\r\n\r\n`,
+      `POST ${frames} HTTP/1.1\r\nhost: a\r\ncontent-type: ${SESSION_FRAME}\r\ncontent-length: ${length}\r\n\r\n`,
     );
-    await connection.waitFor(/body_too_large/);
-    const chunk = Buffer.alloc(64 * 1024);
-    let sent = 0;
-    while (!connection.socket.destroyed && sent <= 16 * 1024 * 1024) {
-      if (!connection.socket.write(chunk)) await drained(connection.socket);
-      sent += chunk.length;
+    return connection;
+  };
+  /** As many such frames as the 256 MiB the bodies are held to take. */
+  const fitting = Math.floor((256 << 20) / length);
+
+  it('are held to 256 MiB in all: a body past it is answered 503, closing, and counted', async () => {
+    const neuron = await start();
+    const held = Array.from({ length: fitting }, () => stalled(neuron));
+    await settled();
+    expect(held.map((connection) => connection.received())).toStrictEqual(held.map(() => ''));
+
+    // Answered at once; its connection closes once the rest of its body is read and dropped.
+    const past = stalled(neuron);
+    await past.waitFor(/\r\n\r\n/);
+    expect(past.received()).toMatch(/^HTTP\/1\.1 503 Service Unavailable\r\n/);
+    expect(past.received()).toMatch(/\r\nretry-after: 5\r\n/);
+    expect(past.received()).toMatch(/\r\nconnection: close\r\n/);
+    expect(past.received()).toMatch(/\r\ncontent-length: 0\r\n/);
+    expect(past.received().endsWith('\r\n\r\n')).toBe(true);
+    expect(await sample(neuron, 'neuron_http_errors_total{error="body_budget"}')).toBe(1);
+
+    // A body that fits in what is left is read as ever.
+    const small = raw(neuron.address.port);
+    small.socket.write(hello());
+    await small.waitFor(/fleet_link_down/);
+
+    // A body's share returns once its connection is gone.
+    held[0]?.socket.destroy();
+    await held[0]?.closed;
+    await settled();
+    const next = stalled(neuron);
+    next.socket.write(Buffer.alloc(length));
+    await next.waitFor(/malformed_frame/);
+    for (const connection of [...held, small, next]) connection.socket.destroy();
+  });
+
+  it('take back the share of a body once the edge has answered it', async () => {
+    const neuron = await start();
+    for (let round = 0; round < fitting + 2; round++) {
+      const connection = stalled(neuron);
+      connection.socket.write(Buffer.alloc(length));
+      await connection.waitFor(/malformed_frame/);
+      connection.socket.destroy();
     }
-    await connection.closed;
-    expect(sent).toBeGreaterThan(8 * 1024 * 1024);
-    expect(sent).toBeLessThanOrEqual(16 * 1024 * 1024);
+    expect(await sample(neuron, 'neuron_http_errors_total{error="body_budget"}')).toBe(0);
   });
 });
 
@@ -353,6 +457,20 @@ describe('closing', () => {
     expect(connection.received()).toMatch(/^HTTP\/1\.1 503 /);
     expect(connection.received()).toMatch(/\r\nconnection: close\r\n/i);
     expect(connection.received().endsWith('{"reason":"fleet_link_down"}')).toBe(true);
+  });
+
+  it('closes at once a connection that has sent no request, on either listener', async () => {
+    const neuron = await start();
+    const idle = raw(neuron.address.port);
+    const partway = raw(neuron.address.port);
+    partway.socket.write('GET /health HTTP/1.1\r\nhost:');
+    const operator = raw(neuron.operatorAddress.port);
+    await settled();
+    const started = performance.now();
+    await neuron.close(10_000);
+    await Promise.all([idle.closed, partway.closed, operator.closed]);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(idle.received() + partway.received() + operator.received()).toBe('');
   });
 
   it('closes a request that does not finish in time', async () => {
@@ -414,6 +532,68 @@ describe('the operator listener', () => {
     expect(await res.text()).toBe('');
   });
 
+  it.each([
+    ['another name', 'neuron.example.com'],
+    ['another name on its port', 'neuron.example.com:PORT'],
+    ['its address without the port', '127.0.0.1'],
+    ['its address on another port', '127.0.0.1:1'],
+    ['another loopback address', '127.0.0.2:PORT'],
+    ['nothing', ''],
+  ])('answers a Host of %s 404, with no body', async (_, host) => {
+    const neuron = await start();
+    const port = neuron.operatorAddress.port;
+    for (const path of ['/status', '/metrics']) {
+      const connection = raw(port);
+      const header = `host: ${host.replace('PORT', String(port))}`;
+      connection.socket.write(`GET ${path} HTTP/1.1\r\n${header}\r\nconnection: close\r\n\r\n`);
+      const answer = await connection.waitFor(/\r\n\r\n/);
+      expect(answer).toMatch(/^HTTP\/1\.1 404 Not Found\r\n/);
+      expect(answer).toMatch(/\r\ncontent-length: 0\r\n/i);
+      expect(answer.endsWith('\r\n\r\n')).toBe(true);
+      connection.socket.destroy();
+    }
+  });
+
+  it.each(['127.0.0.1:PORT', 'localhost:PORT', 'LOCALHOST:PORT'])(
+    'serves a Host of %s',
+    async (host) => {
+      const neuron = await start();
+      const port = neuron.operatorAddress.port;
+      const connection = raw(port);
+      const header = `host: ${host.replace('PORT', String(port))}`;
+      connection.socket.write(`GET /status HTTP/1.1\r\n${header}\r\n\r\n`);
+      expect(await connection.waitFor(/"fleets"/)).toMatch(/^HTTP\/1\.1 200 OK\r\n/);
+      connection.socket.destroy();
+    },
+  );
+
+  it('serves a Host of [::1] and its port, listening on ::1', async () => {
+    const metrics = new MetricRegistry(neuronCatalogue, 0);
+    const neuron = await startNeuron({
+      config: parseConfig('{"fleets":[]}'),
+      listen: loopback,
+      operatorListen: { host: '::1', port: 0 },
+      trustedProxies: parseTrustedProxies(ELSEWHERE),
+      limits: startingLimits(() => 0),
+      metrics,
+      maxConnections: 1024,
+    });
+    running.push(neuron);
+    const port = neuron.operatorAddress.port;
+    for (const [host, status] of [
+      [`[::1]:${port}`, 200],
+      [`localhost:${port}`, 200],
+      [`127.0.0.1:${port}`, 404],
+    ] as const) {
+      const socket = connect(port, '::1');
+      let received = '';
+      socket.on('data', (chunk: Buffer) => (received += chunk.toString('latin1')));
+      socket.write(`GET /status HTTP/1.1\r\nhost: ${host}\r\nconnection: close\r\n\r\n`);
+      await new Promise((resolve) => socket.once('close', resolve));
+      expect(received).toMatch(new RegExp(`^HTTP/1\\.1 ${status} `));
+    }
+  });
+
   it.each(['/status', '/metrics'])(
     'is never reached on the public listener: %s there is an unknown path',
     async (path) => {
@@ -440,21 +620,10 @@ it('starts neither listener when one cannot listen', async () => {
         trustedProxies: parseTrustedProxies(undefined),
         limits: startingLimits(() => 0),
         metrics: new MetricRegistry(neuronCatalogue, 0),
+        maxConnections: 1024,
       }),
     ).rejects.toMatchObject({ code: 'EADDRINUSE' });
   } finally {
     taken.close();
   }
 });
-
-function drained(socket: Socket): Promise<void> {
-  return new Promise((resolve) => {
-    const go = () => {
-      socket.off('drain', go);
-      socket.off('close', go);
-      resolve();
-    };
-    socket.on('drain', go);
-    socket.on('close', go);
-  });
-}
