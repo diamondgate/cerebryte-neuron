@@ -4,7 +4,34 @@ Zero-trust cloud mediator for Cerebryte — relays end-to-end-encrypted control 
 
 ## Deploying
 
-To run your own Neuron, follow the [Cloudflare self-deploy guide](docs/deploy-cloudflare.md).
+To run your own Neuron, follow the [Cloudflare self-deploy guide](docs/deploy-cloudflare.md), or run the generic binary on a host of your own.
+
+### Generic binary
+
+`targets/node` serves the same API and protocol as the Worker, on any host with Node.js 24. Build it, with core, and run it with `node`:
+
+```sh
+npm ci
+npm run typecheck   # builds targets/node/dist
+NEURON_FLEETS='{"fleets":[{"id":"<fleet UUID, lowercase>"}]}' node targets/node/dist/main.js
+```
+
+It takes its settings from the environment alone, and no secret:
+
+| Variable                 | Default          | Meaning                                                                                                                                                |
+| ------------------------ | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `NEURON_FLEETS`          | required         | The fleets it serves, the JSON the Worker's `NEURON_FLEETS` takes.                                                                                     |
+| `NEURON_LISTEN`          | `127.0.0.1:8080` | The public listener, an IP address and a port, IPv6 in brackets. `0.0.0.0:8080` or `[::]:8080` listens on every interface, as in a container.          |
+| `NEURON_OPERATOR_LISTEN` | `127.0.0.1:9090` | The operator listener, which must be a loopback address (127.0.0.0/8 or `::1`).                                                                        |
+| `NEURON_TRUSTED_PROXIES` | none             | The proxies trusted to forward the client's address: IPv4 and IPv6 addresses and CIDR blocks, separated by commas, such as `127.0.0.1, 2001:db8::/32`. |
+
+An empty variable is taken as unset. One that is missing or invalid stops the binary before it listens, exiting 1 with a line that names the variable and never quotes its value. As it starts, it logs the number of fleets and where each listener listens; on SIGTERM or SIGINT it stops taking connections, lets the requests in flight finish for up to 5 seconds, and exits 0.
+
+**Plain HTTP.** The binary speaks HTTP/1.1 without TLS. Put a reverse proxy or a tunnel that terminates TLS in front of it, for example one on the same host forwarding `https://neuron.example.com` to `127.0.0.1:8080`, and have it keep idle connections to the binary for under 5 seconds, the binary's keep-alive timeout.
+
+**Client addresses.** The rate limits count by the client's address. That is the socket's peer, unless the peer is listed in `NEURON_TRUSTED_PROXIES`. From a listed peer, the binary reads `X-Forwarded-For`, every instance in order, from the right: it skips listed addresses and takes the first that is not listed. An entry that is not a plain IP address (with a port, a host name, `unknown`) stops it at the last listed hop, and a chain of listed addresses alone, or no header, gives the leftmost listed hop: a proxy's clients then share its allowance, and are never left unlimited. No other header, `Forwarded`, `X-Real-IP` or any other, is read. List only proxies that append the address they saw to `X-Forwarded-For`, since a listed proxy that passes on the header as its client sent it lets that client choose its own address. With none listed, every client of a proxy on the same host shares the proxy's allowance, and the binary warns once, by the variable's name, when a request comes from loopback.
+
+**Operator listener.** `GET /status` gives the status the Worker serves at `/v1/operator/status`, and `GET /metrics` every metric in the Prometheus text format. Loopback is its gate, so it takes no token, and the public listener serves neither.
 
 ## Contributing
 
@@ -20,9 +47,9 @@ When bumping gitleaks, keep the local version and `GITLEAKS_VERSION` in `.github
 
 ### Development
 
-`packages/core` is runtime-neutral and shared by the Cloudflare target (`targets/cloudflare`) and the planned generic binary.
+`packages/core` is runtime-neutral and shared by the Cloudflare target (`targets/cloudflare`) and the generic binary (`targets/node`).
 
-`packages/conformance` is the black-box conformance suite: the edge's contract, checked through requests and answers alone, against the engine's vectors. `npm test` runs it against core's edge in process (`packages/core/src/conformance.test.ts`) and against the Worker inside workerd (`targets/cloudflare/test/conformance.test.ts`); a new target runs it too.
+`packages/conformance` is the black-box conformance suite: the edge's contract, checked through requests and answers alone, against the engine's vectors. `npm test` runs it against core's edge in process (`packages/core/src/conformance.test.ts`), against the Worker inside workerd (`targets/cloudflare/test/conformance.test.ts`) and against the generic binary over sockets (`targets/node/test/conformance.test.ts`); a new target runs it too. The generic binary's tests build it first, and run `targets/node/dist/main.js` as it ships.
 
 ```sh
 nvm use            # Node version from .nvmrc
