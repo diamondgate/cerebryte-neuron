@@ -8,5 +8,7 @@
 #   openssl rand -hex 32
 #   node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
 #
-# The placeholder below is not a valid token: the Worker refuses to start until it is replaced.
+# The placeholder below is not a valid token: until it is replaced, the operator status answers no
+# one, the Worker logs neuron_config_error operator_token as it starts, and every request is counted
+# in edge_config_errors_total.
 NEURON_OPERATOR_TOKEN=<generated token>

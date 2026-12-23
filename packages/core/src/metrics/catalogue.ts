@@ -72,6 +72,13 @@ export function errorClass(error: unknown): ErrorClass {
   return (errorClasses as readonly string[]).includes(name) ? (name as ErrorClass) : 'other';
 }
 
+/**
+ * The settings the edge switches off, rather than failing to start, when the deployment gives one
+ * that is invalid: the operator token, which leaves the operator status answering no one.
+ */
+export const edgeSettings = ['operator_token'] as const;
+export type EdgeSetting = (typeof edgeSettings)[number];
+
 export const edgeRequestsTotal = defineFamily(
   'edge_requests_total',
   'counter',
@@ -114,6 +121,13 @@ export const edgeLimitErrorsTotal = defineFamily(
   { labels: { operation: edgeOperations } },
 );
 
+export const edgeConfigErrorsTotal = defineFamily(
+  'edge_config_errors_total',
+  'counter',
+  'Requests answered while a setting was invalid and switched off, by setting.',
+  { labels: { setting: edgeSettings } },
+);
+
 /**
  * One answered request, as the edge's families count it, for a sink that keeps a record per
  * request rather than per sample. Every value is from the families' closed sets.
@@ -131,6 +145,8 @@ export interface AnsweredRequest {
   readonly error?: ErrorClass;
   /** How many of its rate limit checks failed and let it through; absent when none did. */
   readonly limitErrors?: number;
+  /** The settings invalid, and switched off, as it was answered; absent when none were. */
+  readonly configErrors?: readonly EdgeSetting[];
 }
 
 /** Neuron's catalogue, besides the registry's own bookkeeping families. */
@@ -141,4 +157,5 @@ export const neuronCatalogue = [
   edgeBodyBytesTotal,
   edgeInternalErrorsTotal,
   edgeLimitErrorsTotal,
+  edgeConfigErrorsTotal,
 ] as const;

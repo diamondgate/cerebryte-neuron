@@ -1,10 +1,35 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfigError } from './config.js';
-import { constantTimeEqual, operatorCheck, parseOperatorToken } from './operator.js';
+import { constantTimeEqual, operatorCheck, operatorToken, parseOperatorToken } from './operator.js';
 
 /** Throwaway tokens, made for these tests alone. */
 const BASE64URL = 'MARKER7f3aX'.padEnd(43, 'Qz_-');
 const HEX = 'abcdef0123456789'.repeat(4);
+
+const valid = [
+  ['43 base64url characters', BASE64URL],
+  ['512 base64url characters', 'A'.repeat(512)],
+  ['64 hex digits', HEX],
+  ['64 hex digits in uppercase', HEX.toUpperCase()],
+] as const;
+
+const invalid = [
+  ['the empty string', ''],
+  ['42 base64url characters', BASE64URL.slice(1)],
+  ['513 base64url characters', 'A'.repeat(513)],
+  ['63 hex digits', HEX.slice(1)],
+  ['43 hex digits', HEX.slice(0, 43)],
+  ['a space within it', `${BASE64URL.slice(0, 20)} ${BASE64URL.slice(20)}`],
+  ['a leading space', ` ${BASE64URL}`],
+  ['a trailing newline', `${BASE64URL}\n`],
+  ['a tab within it', `${BASE64URL.slice(0, 20)}\t${BASE64URL.slice(20)}`],
+  ['base64 padding', `${BASE64URL}=`],
+  ['base64 rather than base64url', `${BASE64URL.slice(0, 40)}+/+/`],
+  ['a non-ASCII letter', `${BASE64URL}é`],
+  ['a Bearer prefix', `Bearer ${BASE64URL}`],
+] as const;
+
+const notText = [[null], [42], [{ toString: () => BASE64URL }]] as const;
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -15,30 +40,11 @@ describe('parseOperatorToken', () => {
     expect(parseOperatorToken(undefined)).toBeUndefined();
   });
 
-  it.each([
-    ['43 base64url characters', BASE64URL],
-    ['512 base64url characters', 'A'.repeat(512)],
-    ['64 hex digits', HEX],
-    ['64 hex digits in uppercase', HEX.toUpperCase()],
-  ])('takes %s', (_, token) => {
+  it.each(valid)('takes %s', (_, token) => {
     expect(parseOperatorToken(token)).toBe(token);
   });
 
-  it.each([
-    ['the empty string', ''],
-    ['42 base64url characters', BASE64URL.slice(1)],
-    ['513 base64url characters', 'A'.repeat(513)],
-    ['63 hex digits', HEX.slice(1)],
-    ['43 hex digits', HEX.slice(0, 43)],
-    ['a space within it', `${BASE64URL.slice(0, 20)} ${BASE64URL.slice(20)}`],
-    ['a leading space', ` ${BASE64URL}`],
-    ['a trailing newline', `${BASE64URL}\n`],
-    ['a tab within it', `${BASE64URL.slice(0, 20)}\t${BASE64URL.slice(20)}`],
-    ['base64 padding', `${BASE64URL}=`],
-    ['base64 rather than base64url', `${BASE64URL.slice(0, 40)}+/+/`],
-    ['a non-ASCII letter', `${BASE64URL}é`],
-    ['a Bearer prefix', `Bearer ${BASE64URL}`],
-  ])('refuses %s, without quoting it', (_, token) => {
+  it.each(invalid)('refuses %s, without quoting it', (_, token) => {
     expect(() => parseOperatorToken(token)).toThrow(ConfigError);
     try {
       parseOperatorToken(token);
@@ -52,9 +58,26 @@ describe('parseOperatorToken', () => {
     }
   });
 
-  it.each([[null], [42], [{ toString: () => BASE64URL }]])('refuses %o, which is not text', (v) => {
+  it.each(notText)('refuses %o, which is not text', (v) => {
     expect(() => parseOperatorToken(v)).toThrow(ConfigError);
   });
+});
+
+describe('operatorToken', () => {
+  it('gives no token, and none invalid, when the deployment gives none', () => {
+    expect(operatorToken(undefined)).toStrictEqual({ token: undefined, invalid: false });
+  });
+
+  it.each(valid)('takes %s', (_, token) => {
+    expect(operatorToken(token)).toStrictEqual({ token, invalid: false });
+  });
+
+  it.each([...invalid, ...notText.map(([v]) => [`${String(v)}, which is not text`, v] as const)])(
+    'gives no token for %s, and says it was invalid, without throwing',
+    (_, value) => {
+      expect(operatorToken(value)).toStrictEqual({ token: undefined, invalid: true });
+    },
+  );
 });
 
 describe('constantTimeEqual', () => {
@@ -157,7 +180,7 @@ describe('operatorCheck', () => {
       expect(standIn.length).toBeLessThanOrEqual(512);
       expect(standIn).not.toContain(BASE64URL.slice(0, 11));
       // The stand-in is no token: it can never be configured, nor presented.
-      expect(() => operatorCheck(standIn)).toThrow(ConfigError);
+      expect(operatorToken(standIn)).toStrictEqual({ token: undefined, invalid: true });
       expect(await once(`Bearer ${standIn}`)).toBe(false);
     },
   );
@@ -208,8 +231,38 @@ describe('operatorCheck', () => {
     }
   });
 
-  it('throws on an invalid token, without quoting it', () => {
-    expect(() => operatorCheck('MARKER-7f3a')).toThrow(ConfigError);
-    expect(() => operatorCheck('MARKER-7f3a')).not.toThrow(/MARKER/);
-  });
+  it.each([...invalid, ['a value that is not text', 42 as never] as const])(
+    'takes %s as no token, without throwing: it passes nothing, the value itself included',
+    async (_, token) => {
+      const ignored = operatorCheck(token);
+      for (const header of [
+        null,
+        `Bearer ${token}`,
+        `Bearer ${String(token).trim()}`,
+        `Bearer ${BASE64URL}`,
+        `Bearer ${HEX}`,
+      ]) {
+        expect(await ignored(header)).toBe(false);
+      }
+    },
+  );
+
+  it.each([
+    ['too short', 'MARKER7f3a'],
+    ['the empty string', ''],
+    ['63 hex digits', HEX.slice(1)],
+  ])(
+    'with an invalid token, %s, hashes the stand-in as without a token, never the token',
+    async (_, token) => {
+      const none = vi.spyOn(globalThis.crypto.subtle, 'digest');
+      await operatorCheck(undefined)(`Bearer ${BASE64URL}`);
+      const expected = hashed(none);
+      none.mockRestore();
+      const digest = vi.spyOn(globalThis.crypto.subtle, 'digest');
+      const ignored = operatorCheck(token);
+      expect(digest).toHaveBeenCalledTimes(1);
+      expect(await ignored(`Bearer ${BASE64URL}`)).toBe(false);
+      expect(hashed(digest)).toStrictEqual(expected);
+    },
+  );
 });

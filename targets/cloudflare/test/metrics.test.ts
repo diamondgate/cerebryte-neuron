@@ -35,7 +35,7 @@ function dataset() {
 const timeless = (points: AnalyticsEngineDataPoint[]) =>
   points.map(({ doubles = [], ...point }) => ({
     ...point,
-    doubles: [doubles[0], 'seconds', doubles[2], doubles[3]],
+    doubles: [doubles[0], 'seconds', doubles[2], doubles[3], doubles[4]],
   }));
 
 const answered = (fields: Partial<AnsweredRequest> = {}): AnsweredRequest => ({
@@ -68,7 +68,7 @@ describe('analyticsEngineSink', () => {
     expect(typeof env.NEURON_METRICS.writeDataPoint).toBe('function');
   });
 
-  it('writes a request as its operation, status, reason and error, and its count, seconds, bytes and limit errors', () => {
+  it('writes a request as its operation, status, reason and error, and its count, seconds, bytes, limit errors and config errors', () => {
     const { points, writeDataPoint } = dataset();
     const sink = analyticsEngineSink({ writeDataPoint });
     sink.request?.(answered());
@@ -76,27 +76,33 @@ describe('analyticsEngineSink', () => {
     sink.request?.(answered({ status: '500', reason: 'internal_error', error: 'DOMException' }));
     sink.request?.(answered({ status: '429', reason: 'rate_limited', bodyBytes: 0 }));
     sink.request?.(answered({ limitErrors: 3 }));
+    sink.request?.(answered({ configErrors: ['operator_token'] }));
     expect(points).toStrictEqual([
       {
         indexes: ['hello'],
         blobs: ['hello', '503', 'fleet_link_down', ''],
-        doubles: [1, 0.25, 4096, 0],
+        doubles: [1, 0.25, 4096, 0, 0],
       },
-      { indexes: ['health'], blobs: ['health', '200', '', ''], doubles: [1, 0, 0, 0] },
+      { indexes: ['health'], blobs: ['health', '200', '', ''], doubles: [1, 0, 0, 0, 0] },
       {
         indexes: ['hello'],
         blobs: ['hello', '500', 'internal_error', 'DOMException'],
-        doubles: [1, 0.25, 4096, 0],
+        doubles: [1, 0.25, 4096, 0, 0],
       },
       {
         indexes: ['hello'],
         blobs: ['hello', '429', 'rate_limited', ''],
-        doubles: [1, 0.25, 0, 0],
+        doubles: [1, 0.25, 0, 0, 0],
       },
       {
         indexes: ['hello'],
         blobs: ['hello', '503', 'fleet_link_down', ''],
-        doubles: [1, 0.25, 4096, 3],
+        doubles: [1, 0.25, 4096, 3, 0],
+      },
+      {
+        indexes: ['hello'],
+        blobs: ['hello', '503', 'fleet_link_down', ''],
+        doubles: [1, 0.25, 4096, 0, 1],
       },
     ]);
   });
@@ -124,6 +130,8 @@ describe('analyticsEngineSink', () => {
     ['negative limit errors', { limitErrors: -1 }],
     ['a fraction of a limit error', { limitErrors: 0.5 }],
     ['limit errors that are not a number', { limitErrors: NaN }],
+    ['a setting it does not have', { configErrors: ['MARKER-7f3a' as 'operator_token'] }],
+    ['a setting that is not one', { configErrors: [FLEET as 'operator_token'] }],
   ])('writes nothing for a request with %s', (_, fields) => {
     const { points, writeDataPoint } = dataset();
     analyticsEngineSink({ writeDataPoint }).request?.(answered(fields));
@@ -141,7 +149,7 @@ describe('analyticsEngineSink', () => {
     const longest = (name: string) => Math.max(...values(name).map((v) => v.length));
     const operations = values('operation');
     expect(Math.max(...operations.map((o) => new TextEncoder().encode(o).length))).toBeLessThan(96);
-    // Four blobs and four doubles of twenty each; every label value is ASCII.
+    // Four blobs and five doubles of twenty each; every label value is ASCII.
     expect(
       longest('operation') + longest('status') + longest('reason') + longest('error'),
     ).toBeLessThan(16 * 1024);
@@ -195,7 +203,7 @@ describe('analyticsEngineSink', () => {
       expect(point).toStrictEqual({
         indexes: [blobs[0]],
         blobs,
-        doubles: [1, 'seconds', bodyBytes, 0],
+        doubles: [1, 'seconds', bodyBytes, 0, 0],
       });
       expect(points[0]?.doubles?.[1]).toBeGreaterThanOrEqual(0);
     });
@@ -226,12 +234,48 @@ describe('analyticsEngineSink', () => {
         {
           indexes: ['frame'],
           blobs: ['frame', '500', 'internal_error', error],
-          doubles: [1, 'seconds', 0, 0],
+          doubles: [1, 'seconds', 0, 0, 0],
         },
       ]);
       expect(JSON.stringify(points)).not.toContain('MARKER');
       expect(JSON.stringify(log.mock.calls)).not.toContain('MARKER');
     });
+
+    it.each([
+      ['an invalid', 'TEST-ONLY-INVALID', 1],
+      ['a valid', 'TEST-ONLY-FAKE-OPERATOR-TOKEN-000000000000000000', 0],
+      ['no', undefined, 0],
+    ])(
+      'writes, with %s operator token, its config errors on every path',
+      async (_, token, configErrors) => {
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const { points, writeDataPoint } = dataset();
+        const edge = createApp(config, analyticsEngineSink({ writeDataPoint }), {
+          operator: {
+            token,
+            limits: { address: 'bound', addressSignIn: 'bound', fleetSignIn: 'bound' },
+            metrics: 'bound',
+          },
+        });
+        for (const request of [
+          at('/health'),
+          at(`/v1/fleets/${FLEET}/sessions/responder`),
+          posting(`/v1/fleets/${FLEET}/sessions`, SIGNED_OBJECT, hello),
+          at('/v1/operator/status', { headers: { authorization: `Bearer ${String(token)}` } }),
+          at('/nope'),
+        ]) {
+          await edge.request(request());
+        }
+        expect(points.map(({ blobs = [], doubles = [] }) => [blobs[1], doubles[4]])).toStrictEqual([
+          ['200', configErrors],
+          ['503', configErrors],
+          ['503', configErrors],
+          [configErrors === 0 && token !== undefined ? '200' : '404', configErrors],
+          ['404', configErrors],
+        ]);
+        expect(JSON.stringify(points)).not.toContain('TEST-ONLY');
+      },
+    );
 
     it('writes a fleet it does not serve exactly as an unknown path', async () => {
       const expected = timeless(await written(at('/nope')));
@@ -279,17 +323,17 @@ describe('analyticsEngineSink', () => {
         {
           indexes: ['not_found'],
           blobs: ['not_found', '429', 'rate_limited', ''],
-          doubles: [1, 'seconds', 0, 0],
+          doubles: [1, 'seconds', 0, 0, 0],
         },
         {
           indexes: ['hello'],
           blobs: ['hello', '429', 'rate_limited', ''],
-          doubles: [1, 'seconds', 0, 0],
+          doubles: [1, 'seconds', 0, 0, 0],
         },
         {
           indexes: ['hello'],
           blobs: ['hello', '503', 'fleet_link_down', ''],
-          doubles: [1, 'seconds', hello.length, 2],
+          doubles: [1, 'seconds', hello.length, 2, 0],
         },
       ]);
       for (const text of [JSON.stringify(points), JSON.stringify(log.mock.calls)]) {

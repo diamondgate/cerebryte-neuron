@@ -18,6 +18,8 @@
 //   double2  the seconds the edge took to answer
 //   double3  the body bytes read, 0 when none were
 //   double4  the rate limit checks that failed and let it through, 0 when none did
+//   double5  the settings that were invalid and switched off as it was answered, 0 when none
+//            were: 1 while the operator token is invalid, the only such setting
 //
 // The edge's families read from it as, over `neuron_metrics`:
 //
@@ -28,6 +30,8 @@
 //   edge_internal_errors_total
 //                           SUM(_sample_interval * double1) ... WHERE blob4 != '' GROUP BY blob1, blob4
 //   edge_limit_errors_total SUM(_sample_interval * double4) ... GROUP BY blob1
+//   edge_config_errors_total
+//                           SUM(_sample_interval * double5), its one setting operator_token
 //
 // Every value is one of the catalogue's closed sets or a number, so no fleet id, address, path or
 // body is ever written; the time of each point is Analytics Engine's own. A request whose record
@@ -38,6 +42,7 @@ import {
   type AnsweredRequest,
   discardMetrics,
   edgeBodyBytesTotal,
+  edgeConfigErrorsTotal,
   edgeInternalErrorsTotal,
   edgeLimitErrorsTotal,
   edgeRejectsTotal,
@@ -63,11 +68,12 @@ export function analyticsEngineSink(dataset: AnalyticsEngineDataset | undefined)
         bodyBytes,
         error = '',
         limitErrors = 0,
+        configErrors = [],
       } = answered;
       dataset.writeDataPoint({
         indexes: [operation],
         blobs: [operation, status, reason, error],
-        doubles: [1, seconds, bodyBytes, limitErrors],
+        doubles: [1, seconds, bodyBytes, limitErrors, configErrors.length],
       });
     },
   };
@@ -75,7 +81,16 @@ export function analyticsEngineSink(dataset: AnalyticsEngineDataset | undefined)
 
 /** Whether the record is one the edge's families take, each value in its closed set. */
 function fits(answered: AnsweredRequest): boolean {
-  const { operation, status, reason, seconds, bodyBytes, error, limitErrors } = answered;
+  const {
+    operation,
+    status,
+    reason,
+    seconds,
+    bodyBytes,
+    error,
+    limitErrors,
+    configErrors = [],
+  } = answered;
   return (
     fitSample(edgeRequestsTotal, 'counter', { operation, status }, 1) !== undefined &&
     (reason === undefined ||
@@ -85,6 +100,9 @@ function fits(answered: AnsweredRequest): boolean {
     fitSample(edgeRequestSeconds, 'summary', { operation }, seconds) !== undefined &&
     fitSample(edgeBodyBytesTotal, 'counter', { operation }, bodyBytes) !== undefined &&
     (limitErrors === undefined ||
-      fitSample(edgeLimitErrorsTotal, 'counter', { operation }, limitErrors) !== undefined)
+      fitSample(edgeLimitErrorsTotal, 'counter', { operation }, limitErrors) !== undefined) &&
+    configErrors.every(
+      (setting) => fitSample(edgeConfigErrorsTotal, 'counter', { setting }, 1) !== undefined,
+    )
   );
 }
