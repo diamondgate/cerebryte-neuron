@@ -6,5 +6,5 @@
     "types": ["@cloudflare/vitest-plugin/types"]
   },
   "include": ["worker-configuration.d.ts", "test", "vitest.config.ts"],
-  "references": [{ "path": "./tsconfig.json" }]
+  "references": [{ "path": "./tsconfig.json" }, { "path": "../../packages/conformance" }]
 }

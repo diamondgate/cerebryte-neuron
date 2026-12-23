@@ -1,7 +1,8 @@
+// createApp's own behaviour, in process: what it records, logs and limits, how it reads a body,
+// and how its configuration and options shape its answers. The edge's contract, as every target
+// serves it, is the conformance suite's (src/conformance.test.ts).
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import committed from '../../../openapi/neuron.openapi.json' with { type: 'json' };
 import vector from '../../../spec/engine/session.json' with { type: 'json' };
-import signedObjects from '../../../spec/engine/signed-object.json' with { type: 'json' };
 import pin from '../../../spec/engine/PIN.json' with { type: 'json' };
 import core from '../package.json' with { type: 'json' };
 import { createApp, type OperatorOptions } from './app.js';
@@ -18,7 +19,7 @@ import { type AnsweredRequest, neuronCatalogue } from './metrics/catalogue.js';
 import { MetricRegistry } from './metrics/registry.js';
 import type { MetricsSink } from './metrics/sink.js';
 import { edgeProblems } from './problem.js';
-import { bytes, headerFields, unsignedObject, uuid } from './protocol/signed-object.fixtures.js';
+import { bytes } from './protocol/signed-object.fixtures.js';
 
 // The session vectors' fleet, in its one spelling, and another fleet both served.
 const FLEET = vector.fleet_id.toLowerCase();
@@ -54,10 +55,6 @@ const post = (
     body,
     headers: { ...(type === null ? {} : { 'content-type': type }), ...headers },
   });
-const hello = (path: string, body: Uint8Array<ArrayBuffer>, headers?: Record<string, string>) =>
-  post(path, body, SIGNED_OBJECT, headers);
-const frame = (path: string, body: Uint8Array<ArrayBuffer>, headers?: Record<string, string>) =>
-  post(path, body, SESSION_FRAME, headers);
 
 /** A body of `chunks` chunks that counts those it was asked for, and whether it was cancelled. */
 function countedBody(chunk: number, chunks: number) {
@@ -135,51 +132,6 @@ afterEach(() => {
 });
 
 describe('createApp', () => {
-  it('reports health', async () => {
-    const res = await app.request('/health');
-
-    expect(res.status).toBe(200);
-    expect(res.headers.get('content-type')).toContain('application/json');
-    expect(await res.json()).toStrictEqual({ status: 'ok' });
-  });
-
-  it('serves its OpenAPI 3.1 document', async () => {
-    const res = await app.request('/openapi.json');
-
-    expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({
-      openapi: expect.stringMatching(/^3\.1/),
-      paths: { '/health': { get: expect.any(Object) } },
-    });
-  });
-
-  it('returns 404 not_found for an unknown path', async () => {
-    await expectProblem(await app.request('/nope'), 404, 'not_found');
-  });
-
-  it('serves every operation its document lists, with the token one asks for', async () => {
-    const token = 'documented'.padEnd(43, '0Aa');
-    const served = createApp(parseConfig(JSON.stringify({ fleets: [{ id: FLEET }] })), undefined, {
-      operator: { token, limits: allBound, metrics: 'bound' },
-    });
-    const operations = Object.entries(committed.paths).flatMap(([path, item]) =>
-      Object.entries(item).map(([method, operation]) => ({
-        method: method.toUpperCase(),
-        path: path.replace('{fleetId}', FLEET),
-        secured: 'security' in operation,
-      })),
-    );
-    expect(operations.length).toBe(5);
-    expect(operations.filter(({ secured }) => secured).map(({ path }) => path)).toStrictEqual([
-      '/v1/operator/status',
-    ]);
-    for (const { method, path, secured } of operations) {
-      const headers: Record<string, string> = secured ? { authorization: `Bearer ${token}` } : {};
-      const res = await served.request(path, { method, headers });
-      expect([404, 405]).not.toContain(res.status);
-    }
-  });
-
   it('answers with reasons the engine client accepts', () => {
     for (const reason of Object.keys(edgeProblems)) {
       expect(reason).toMatch(/^[a-z][a-z0-9_]{0,63}$/);
@@ -189,49 +141,6 @@ describe('createApp', () => {
 
 describe('the edge, for a fleet it does not serve', () => {
   const notFound = () => app.request('/nope');
-
-  it.each([
-    ['an unknown path', '/v1/nope'],
-    ['an unknown path under a served fleet', `/v1/fleets/${FLEET}/nope`],
-    ['a served fleet alone', `/v1/fleets/${FLEET}`],
-    ['a trailing slash', `${sessions(FLEET)}/`],
-    ['the fleets alone', '/v1/fleets'],
-    ['an unlisted fleet', responder(UNLISTED)],
-    ['a served fleet in uppercase', responder(FLEET.toUpperCase())],
-    ['a served fleet without hyphens', responder(FLEET.replaceAll('-', ''))],
-    [
-      'a served fleet percent-encoded',
-      responder(`%${FLEET.charCodeAt(0).toString(16)}${FLEET.slice(1)}`),
-    ],
-    ['an operation percent-encoded', `/v1/fleets/${FLEET}/sessions/responde%72`],
-    ['a fleet id that is not a UUID', responder('fleet')],
-    ['an empty fleet id', '/v1/fleets//sessions/responder'],
-  ])('answers %s exactly as an unknown path', async (_, path) => {
-    const expected = await snapshot(await notFound());
-    expect(expected.status).toBe(404);
-    for (const method of ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS']) {
-      expect(await snapshot(await app.request(path, { method }))).toStrictEqual(expected);
-    }
-  });
-
-  it.each([
-    ['responder', responder, 'GET', null],
-    ['sessions', sessions, 'POST', SIGNED_OBJECT],
-    ['frames', frames, 'POST', SESSION_FRAME],
-  ] as const)(
-    'answers %s of an unlisted fleet as an unknown path, without waiting for the body',
-    async (_, path, method, type) => {
-      const expected = await snapshot(await notFound());
-      const res = await app.request(
-        new Request(`http://neuron.test${path(UNLISTED)}`, {
-          method,
-          ...(method === 'POST' ? { body: stalledBody(), duplex: 'half' } : {}),
-          headers: type ? { 'content-type': type } : {},
-        } as RequestInit),
-      );
-      expect(await snapshot(res)).toStrictEqual(expected);
-    },
-  );
 
   it('answers a valid hello for an unlisted fleet as an unknown path', async () => {
     const expected = await snapshot(await notFound());
@@ -251,70 +160,19 @@ describe('the edge, for a fleet it does not serve', () => {
 });
 
 describe('the edge, for a served fleet', () => {
-  it.each([
-    [responder(FLEET), 'GET', ['POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS']],
-    [sessions(FLEET), 'POST', ['GET', 'HEAD', 'PUT', 'DELETE', 'OPTIONS']],
-    [frames(FLEET), 'POST', ['GET', 'HEAD', 'PUT', 'DELETE', 'OPTIONS']],
-    ['/health', 'GET', ['POST', 'DELETE']],
-    ['/openapi.json', 'GET', ['POST', 'PUT']],
-  ])('refuses %s by any method but %s', async (path, allow, methods) => {
-    for (const method of methods) {
-      const res = await app.request(path, { method });
-      expect(res.status).toBe(405);
-      expect(res.headers.get('allow')).toBe(allow);
-      if (method !== 'HEAD')
-        expect(await res.json()).toStrictEqual({ reason: 'method_not_allowed' });
-    }
-  });
-
-  it('answers the responder 503 fleet_link_down, with Retry-After', async () => {
-    const res = await app.request(responder(FLEET));
-    expect(res.headers.get('retry-after')).toBe('5');
-    await expectProblem(res, 503, 'fleet_link_down');
-  });
-
-  it('answers HEAD on the responder as GET, without a body', async () => {
-    const res = await app.request(responder(FLEET), { method: 'HEAD' });
-    expect(res.status).toBe(503);
-    expect(res.headers.get('retry-after')).toBe('5');
-    expect(await res.text()).toBe('');
-  });
-
   describe.each([
     ['sessions', sessions(FLEET), SIGNED_OBJECT, object(vector.handshake.hello)],
     ['frames', frames(FLEET), SESSION_FRAME, object(vector.handshake.finish)],
   ])('%s', (_, path, type, valid) => {
-    it.each([
-      ['no content type', null],
-      ['another media type', 'application/octet-stream'],
-      ['JSON', 'application/json'],
-      ['the other operation’s media type', type === SIGNED_OBJECT ? SESSION_FRAME : SIGNED_OBJECT],
-      ['a parameter', `${type}; charset=utf-8`],
-      ['a suffix', `${type}+json`],
-      ['a prefix of it', type.slice(0, -1)],
-    ])('refuses %s with 415 unsupported_media_type', async (_, contentType) => {
-      await expectProblem(await post(path, valid, contentType), 415, 'unsupported_media_type');
+    // The conformance suite sends the other invalid lengths; an empty one is tested here, in process,
+    // since workerd does not hand a Worker an empty Content-Length.
+    it('refuses an empty Content-Length with 400 body_unreadable', async () => {
+      await expectProblem(
+        await post(path, valid, type, { 'content-length': '' }),
+        400,
+        'body_unreadable',
+      );
     });
-
-    it('takes its media type in any case', async () => {
-      await expectProblem(await post(path, valid, type.toUpperCase()), 503, 'fleet_link_down');
-    });
-
-    it('checks the media type before the size', async () => {
-      const res = await post(path, valid, 'text/plain', { 'content-length': String(2 ** 40) });
-      await expectProblem(res, 415, 'unsupported_media_type');
-    });
-
-    it.each(['abc', '-1', '1.5', '1e3', '0x10', '1, 1', ''])(
-      'refuses a Content-Length of %o with 400 body_unreadable',
-      async (length) => {
-        await expectProblem(
-          await post(path, valid, type, { 'content-length': length }),
-          400,
-          'body_unreadable',
-        );
-      },
-    );
 
     it('refuses a body that fails while it is read with 400 body_unreadable', async () => {
       const failing = new ReadableStream<Uint8Array>({
@@ -335,95 +193,11 @@ describe('the edge, for a served fleet', () => {
       });
       await expectProblem(await streamed(path, type, text), 400, 'body_unreadable');
     });
-
-    it('answers a valid body 503 fleet_link_down, with Retry-After', async () => {
-      const res = await post(path, valid, type);
-      expect(res.headers.get('retry-after')).toBe('5');
-      await expectProblem(res, 503, 'fleet_link_down');
-    });
-
-    /** `body` in chunks of `size` bytes, without a Content-Length unless `headers` give one. */
-    const chunked = (body: Uint8Array, size: number) =>
-      new ReadableStream<Uint8Array>({
-        start(controller) {
-          for (let offset = 0; offset < body.length; offset += size) {
-            controller.enqueue(body.slice(offset, offset + size));
-          }
-          controller.close();
-        },
-      });
-    const declaring = (length: number) => ({ 'content-length': String(length) });
-    const invalid = valid.slice(0, valid.length - 1024);
-
-    it.each([
-      ['in small chunks', 7],
-      ['in one chunk', valid.length],
-    ])('takes a valid body streamed %s, declared or not', async (_, size) => {
-      const res = await streamed(path, type, chunked(valid, size));
-      await expectProblem(res, 503, 'fleet_link_down');
-      const declared = await streamed(path, type, chunked(valid, size), declaring(valid.length));
-      await expectProblem(declared, 503, 'fleet_link_down');
-    });
-
-    it('refuses an invalid body streamed in chunks the same, declared or not', async () => {
-      const reason = type === SIGNED_OBJECT ? 'malformed' : 'malformed_frame';
-      await expectProblem(await streamed(path, type, chunked(invalid, 7)), 400, reason);
-      const declared = await streamed(path, type, chunked(invalid, 7), declaring(invalid.length));
-      await expectProblem(declared, 400, reason);
-    });
-
-    it.each([1, 7, valid.length])(
-      'refuses a body longer than it declares, in chunks of %i, with 413 body_too_large',
-      async (size) => {
-        const res = await streamed(path, type, chunked(valid, size), declaring(valid.length - 1));
-        await expectProblem(res, 413, 'body_too_large');
-      },
-    );
-
-    it.each([1, 7, valid.length])(
-      'refuses a body shorter than it declares, in chunks of %i, with 400 body_unreadable',
-      async (size) => {
-        const res = await streamed(path, type, chunked(valid, size), declaring(valid.length + 1));
-        await expectProblem(res, 400, 'body_unreadable');
-      },
-    );
-
-    it('refuses a declared length without a body with 400 body_unreadable', async () => {
-      const res = await app.request(path, {
-        method: 'POST',
-        headers: { 'content-type': type, ...declaring(16) },
-      });
-      await expectProblem(res, 400, 'body_unreadable');
-    });
-
-    it('never echoes what the request sent', async () => {
-      const marker = new TextEncoder().encode('MARKER-7f3a');
-      const res = await post(`${path}?q=MARKER-7f3a`, marker, type, { 'x-marker': 'MARKER-7f3a' });
-      const text = await res.text();
-      expect(text).not.toContain('MARKER');
-      expect(headerList(res).flat().join('\n')).not.toContain('MARKER');
-    });
   });
 });
 
 describe('POST /v1/fleets/{fleetId}/sessions', () => {
   const path = sessions(FLEET);
-
-  it(`takes a body of ${MAXIMUM_HELLO} bytes, and refuses one more with 413 body_too_large`, async () => {
-    await expectProblem(await hello(path, new Uint8Array(MAXIMUM_HELLO)), 400, 'malformed');
-    await expectProblem(
-      await hello(path, new Uint8Array(MAXIMUM_HELLO + 1)),
-      413,
-      'body_too_large',
-    );
-  });
-
-  it('refuses a declared length over the bound without waiting for the body', async () => {
-    const res = await streamed(path, SIGNED_OBJECT, stalledBody(), {
-      'content-length': String(MAXIMUM_HELLO + 1),
-    });
-    await expectProblem(res, 413, 'body_too_large');
-  });
 
   it('stops reading an undeclared body once it passes the bound', async () => {
     const { counter, stream } = countedBody(1024, (2 * MAXIMUM_HELLO) / 1024);
@@ -431,98 +205,10 @@ describe('POST /v1/fleets/{fleetId}/sessions', () => {
     expect(counter.pulls).toBeLessThanOrEqual(MAXIMUM_HELLO / 1024 + 2);
     expect(counter.cancelled).toBe(true);
   });
-
-  it('refuses a body far longer than it declares, without reading it all', async () => {
-    const { stream } = countedBody(1024, (2 * MAXIMUM_HELLO) / 1024);
-    const res = await streamed(path, SIGNED_OBJECT, stream, { 'content-length': '10' });
-    await expectProblem(res, 413, 'body_too_large');
-  });
-
-  it.each([
-    ['an empty body', new Uint8Array(0)],
-    ['bytes that are not a signed object', new TextEncoder().encode('{"hello":"coordinator"}')],
-    ['a truncated hello', object(vector.handshake.hello).subarray(0, 200)],
-    ['a hello with a trailing byte', Uint8Array.from([...object(vector.handshake.hello), 0])],
-    ['a session frame', object(vector.handshake.finish)],
-  ])('refuses %s with 400 malformed', async (_, body) => {
-    await expectProblem(await hello(path, body), 400, 'malformed');
-  });
-
-  it("passes on the parser's other structural reasons", async () => {
-    const fields = { objectType: 'session-hello', fleetId: uuid(FLEET), audience: 'coordinator' };
-    const newer = await unsignedObject(headerFields({ ...fields, minor: 1 }));
-    await expectProblem(await hello(path, newer), 400, 'unsupported_protocol_version');
-    const older = await unsignedObject(headerFields({ ...fields, major: 0 }));
-    await expectProblem(await hello(path, older), 400, 'protocol_version_below_floor');
-  });
-
-  it.each([
-    ['the session vector accept', object('accept')],
-    ['the signed-object vector job spec', bytes(signedObjects.objects.valid)],
-  ])('refuses %s, of another type, with 400 unexpected_object_type', async (_, body) => {
-    await expectProblem(await hello(path, body), 400, 'unexpected_object_type');
-  });
-
-  it("refuses a hello of another fleet than its path's with 403 wrong_fleet", async () => {
-    await expectProblem(
-      await hello(sessions(OTHER), object(vector.handshake.hello)),
-      403,
-      'wrong_fleet',
-    );
-  });
-
-  it('checks the object type before the fleet', async () => {
-    await expectProblem(
-      await hello(sessions(OTHER), object('accept')),
-      400,
-      'unexpected_object_type',
-    );
-  });
-
-  it.each(['hello', 'hello-expired', 'hello-to-worker', 'hello-unknown-signer'])(
-    'answers the vector hello %s 503 fleet_link_down: it checks structure, not signatures or freshness',
-    async (name) => {
-      await expectProblem(await hello(path, object(name)), 503, 'fleet_link_down');
-    },
-  );
 });
 
 describe('POST /v1/fleets/{fleetId}/sessions/frames', () => {
   const path = frames(FLEET);
-  const frameSides = new Set(['finish', 'requests', 'responses']);
-  const steps = vector.cases
-    .filter(({ side }) => frameSides.has(side))
-    .flatMap(({ steps }) => steps);
-  const malformed = new Set(
-    steps.filter((s) => s.expect === 'malformed_frame').map((s) => s.object),
-  );
-  const parsed = [...new Set(steps.map((s) => s.object))].filter((name) => !malformed.has(name));
-
-  it.each([...malformed])('refuses the vector frame %s with 400 malformed_frame', async (name) => {
-    await expectProblem(await frame(path, object(name)), 400, 'malformed_frame');
-  });
-
-  it.each(parsed)('answers the vector frame %s 503 fleet_link_down', async (name) => {
-    await expectProblem(await frame(path, object(name)), 503, 'fleet_link_down');
-  });
-
-  it.each([
-    ['an empty body', new Uint8Array(0)],
-    ['a hello', object(vector.handshake.hello)],
-  ])('refuses %s with 400 malformed_frame', async (_, body) => {
-    await expectProblem(await frame(path, body), 400, 'malformed_frame');
-  });
-
-  it('refuses a declared length over the bound without waiting for the body', async () => {
-    for (const length of [MAXIMUM_FRAME + 1, 2 ** 53, '9'.repeat(400)]) {
-      const headers = { 'content-length': String(length) };
-      await expectProblem(
-        await streamed(path, SESSION_FRAME, stalledBody(), headers),
-        413,
-        'body_too_large',
-      );
-    }
-  });
 
   it('stops reading an undeclared body once it passes the bound', async () => {
     const chunk = 64 * 1024;
@@ -651,16 +337,6 @@ describe('POST /v1/fleets/{fleetId}/sessions/frames', () => {
       },
     });
     await expectProblem(await streamed(path, SESSION_FRAME, stream), 503, 'fleet_link_down');
-  });
-
-  it(`reads a body of ${MAXIMUM_FRAME} bytes, and refuses one more with 413 body_too_large`, async () => {
-    // Not frames: the bound is checked on the bytes, before the structure.
-    await expectProblem(await frame(path, new Uint8Array(MAXIMUM_FRAME)), 400, 'malformed_frame');
-    await expectProblem(
-      await frame(path, new Uint8Array(MAXIMUM_FRAME + 1)),
-      413,
-      'body_too_large',
-    );
   });
 });
 
@@ -1712,85 +1388,6 @@ describe('GET /v1/operator/status', () => {
     expect(await (await empty.request(STATUS, asOperator())).json()).toMatchObject({ fleets: [] });
   });
 
-  it('takes the Bearer scheme in any case', async () => {
-    for (const scheme of ['bearer', 'BEARER', 'bEaReR']) {
-      const res = await served.request(STATUS, {
-        headers: { authorization: `${scheme} ${TOKEN}` },
-      });
-      expect(res.status).toBe(200);
-    }
-  });
-
-  it('answers HEAD with the token as GET, without a body', async () => {
-    const res = await served.request(STATUS, { method: 'HEAD', ...asOperator() });
-    expect(res.status).toBe(200);
-    expect(res.headers.get('cache-control')).toBe('no-store');
-    expect(await res.text()).toBe('');
-  });
-
-  it.each([
-    ['no header', {}],
-    ['an empty header', { authorization: '' }],
-    ['Basic', { authorization: `Basic ${btoa(`operator:${TOKEN}`)}` }],
-    ['Bearer with no token', { authorization: 'Bearer ' }],
-    ['the scheme alone', { authorization: 'Bearer' }],
-    ['the token alone', { authorization: TOKEN }],
-    ['a wrong token', { authorization: `Bearer ${'B'.repeat(48)}` }],
-    ['the token in another case', { authorization: `Bearer ${TOKEN.toUpperCase()}` }],
-    ['the token less a character', { authorization: `Bearer ${TOKEN.slice(0, -1)}` }],
-    ['two spaces before the token', { authorization: `Bearer  ${TOKEN}` }],
-    ['a tab before the token', { authorization: `Bearer\t${TOKEN}` }],
-    [
-      'a space within the token',
-      { authorization: `Bearer ${TOKEN.slice(0, 9)} ${TOKEN.slice(9)}` },
-    ],
-    ['the token twice', { authorization: `Bearer ${TOKEN}, Bearer ${TOKEN}` }],
-    ['a 10 KB header', { authorization: `Bearer ${'A'.repeat(10 * 1024)}` }],
-    ['the token in another header', { 'x-operator-token': TOKEN, 'proxy-authorization': TOKEN }],
-    ['the token as a cookie', { cookie: `token=${TOKEN}; authorization=Bearer ${TOKEN}` }],
-  ])('answers %s exactly as an unknown path', async (_, headers) => {
-    const expected = await unknownPath();
-    expect(expected.status).toBe(404);
-    expect(await snapshot(await served.request(STATUS, { headers }))).toStrictEqual(expected);
-  });
-
-  it('answers the token in the query string exactly as an unknown path', async () => {
-    const expected = await unknownPath();
-    for (const query of [`?token=${TOKEN}`, `?access_token=${TOKEN}`, `?authorization=${TOKEN}`]) {
-      expect(await snapshot(await served.request(`${STATUS}${query}`))).toStrictEqual(expected);
-    }
-  });
-
-  it.each(['POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'])(
-    'answers %s, even with the token, exactly as an unknown path, never 405',
-    async (method) => {
-      const expected = await unknownPath(method);
-      expect(expected.status).toBe(404);
-      const res = await served.request(STATUS, { method, ...asOperator() });
-      expect(await snapshot(res)).toStrictEqual(expected);
-    },
-  );
-
-  it('answers HEAD without the token exactly as an unknown path', async () => {
-    const expected = await unknownPath('HEAD');
-    expect(expected.status).toBe(404);
-    expect(await snapshot(await served.request(STATUS, { method: 'HEAD' }))).toStrictEqual(
-      expected,
-    );
-  });
-
-  it('answers a POST with the token without reading its body', async () => {
-    const res = await served.request(
-      new Request(`http://neuron.test${STATUS}`, {
-        method: 'POST',
-        body: stalledBody(),
-        duplex: 'half',
-        ...asOperator(),
-      } as RequestInit),
-    );
-    expect(await snapshot(res)).toStrictEqual(await unknownPath('POST'));
-  });
-
   it.each([
     ['no operator status at all', createApp(config)],
     ['no token', createApp(config, undefined, { operator: operator({ token: undefined }) })],
@@ -1836,19 +1433,6 @@ describe('GET /v1/operator/status', () => {
         digest.mockRestore();
       }
     }
-  });
-
-  it.each([
-    [`${STATUS}/`],
-    ['/v1/operator'],
-    ['/v1/operator/'],
-    ['/v1/operator/Status'],
-    ['/v1/operator/statu%73'],
-    ['/V1/operator/status'],
-  ])('answers %s, with the token, exactly as an unknown path', async (path) => {
-    expect(await snapshot(await served.request(path, asOperator()))).toStrictEqual(
-      await unknownPath(),
-    );
   });
 
   describe('with an invalid token', () => {
