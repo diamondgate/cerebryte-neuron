@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import vector from '../../../spec/engine/session.json' with { type: 'json' };
 import { startingLimits } from '../src/limits.js';
 import { type Neuron, startNeuron } from '../src/server.js';
+import type { ListenAddress } from '../src/settings.js';
 import { send } from './client.js';
 
 const FLEET = vector.fleet_id.toLowerCase();
@@ -48,12 +49,13 @@ async function start(
     trustedProxies?: string | undefined;
     limits?: RateLimits;
     maxConnections?: number;
+    listen?: ListenAddress;
   } = {},
 ): Promise<Neuron & { metrics: MetricRegistry }> {
   const metrics = new MetricRegistry(neuronCatalogue, 0);
   const neuron = await startNeuron({
     config: parseConfig(JSON.stringify({ fleets: [{ id: FLEET }] })),
-    listen: loopback,
+    listen: options.listen ?? loopback,
     operatorListen: loopback,
     trustedProxies: parseTrustedProxies(
       'trustedProxies' in options ? options.trustedProxies : ELSEWHERE,
@@ -159,6 +161,25 @@ describe("the client's address", () => {
       '203.0.113.7',
       '2001:db8:1:2::/64',
     ]);
+  });
+
+  it('is matched and keyed as IPv4 from an IPv4 peer of a dual-stack listener', async () => {
+    // Node gives such a peer as an IPv4-mapped address, which the list names as plain IPv4.
+    const plain = createNetServer((socket) => socket.end(socket.remoteAddress ?? ''));
+    await new Promise<void>((resolve) => plain.listen(0, '::', resolve));
+    const premise = raw((plain.address() as { port: number }).port);
+    await premise.closed;
+    plain.close();
+    expect(premise.received()).toBe('::ffff:127.0.0.1');
+    const { keys, limits } = recording();
+    const neuron = await start({
+      limits,
+      trustedProxies: '127.0.0.1',
+      listen: { host: '::', port: 0 },
+    });
+    await forwarded(neuron, '203.0.113.7');
+    await get(neuron, responder);
+    expect(keys).toStrictEqual(['203.0.113.7', '127.0.0.1']);
   });
 
   it("is the trusted proxy's own when it forwards nothing it can read", async () => {
