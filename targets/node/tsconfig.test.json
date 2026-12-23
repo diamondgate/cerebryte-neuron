@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "dist/test-types",
+    "tsBuildInfoFile": "dist/test-types/tsconfig.test.tsbuildinfo",
+    "emitDeclarationOnly": true
+  },
+  "include": ["test", "vitest.config.ts"],
+  "references": [{ "path": "./tsconfig.json" }, { "path": "../../packages/conformance" }]
+}

@@ -6,6 +6,11 @@
 // the engine's vectors. What a target does inside, its metrics, logs, limiter keys or buffers, is
 // its own tests' to check.
 //
+// A target reached over a socket frames each body by its Content-Length, as HTTP/1.1 does: what is
+// sent past it is the start of the connection's next request, never more of the body. There, a
+// body sent longer than it declares is checked to be read no further than it declares, where a
+// target that takes each request whole, as a Fetch Request, refuses it for running past.
+//
 // Every request but the address limit's carries no client address, so the address limits never
 // apply to it. Its hellos stay well within the fleet sign-in allowance a target starts with, 120
 // a minute per fleet; core's run of the suite, whose limits never refill, fails should they not.
@@ -266,11 +271,19 @@ export function conformance(target: ConformanceTarget): void {
       await expectProblem(declared, 400, reason);
     });
 
-    it.each([1, 7, 1000, valid.length])(
+    it.skipIf(target.overSocket).each([1, 7, 1000, valid.length])(
       'refuses a body longer than it declares, in chunks of %i, with 413 body_too_large',
       async (size) => {
         const res = await streamed(chunked(valid, size), declaring(valid.length - 1));
         await expectProblem(res, 413, 'body_too_large');
+      },
+    );
+
+    it.runIf(target.overSocket).each([1, 7, 1000, valid.length])(
+      'reads a body sent longer than it declares, in chunks of %i, no further than it declares',
+      async (size) => {
+        const res = await streamed(chunked(valid, size), declaring(valid.length - 1));
+        await expectProblem(res, 400, type === SIGNED_OBJECT ? 'malformed' : 'malformed_frame');
       },
     );
 
@@ -315,17 +328,31 @@ export function conformance(target: ConformanceTarget): void {
       await expectProblem(res, 413, 'body_too_large');
     });
 
-    it('refuses a body far longer than it declares with 413 body_too_large', async () => {
-      const res = await post(
-        path,
-        SIGNED_OBJECT,
-        chunked(new Uint8Array(2 * MAXIMUM_HELLO), 1024),
-        {
-          'content-length': '10',
-        },
-      );
-      await expectProblem(res, 413, 'body_too_large');
-    });
+    it.skipIf(target.overSocket)(
+      'refuses a body far longer than it declares with 413 body_too_large',
+      async () => {
+        const res = await post(
+          path,
+          SIGNED_OBJECT,
+          chunked(new Uint8Array(2 * MAXIMUM_HELLO), 1024),
+          { 'content-length': '10' },
+        );
+        await expectProblem(res, 413, 'body_too_large');
+      },
+    );
+
+    it.runIf(target.overSocket)(
+      'reads a body sent far longer than it declares no further than it declares',
+      async () => {
+        const res = await post(
+          path,
+          SIGNED_OBJECT,
+          chunked(new Uint8Array(2 * MAXIMUM_HELLO), 1024),
+          { 'content-length': '10' },
+        );
+        await expectProblem(res, 400, 'malformed');
+      },
+    );
 
     it.each([
       ['an empty body', new Uint8Array(0)],

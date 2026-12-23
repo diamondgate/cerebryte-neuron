@@ -20,6 +20,13 @@ export interface ConformanceTarget {
   readonly operator: OperatorSurface;
   /** What the suite may assume of the address limit; absent skips the rate limit cases. */
   readonly limits?: AddressLimit;
+  /**
+   * Whether `fetch` reaches the edge over HTTP/1.1 on a socket, where a body is exactly as long as
+   * its Content-Length says and what is sent past it is the connection's next request: a body
+   * sent longer than it declares is then checked to be read no further than it declares, rather
+   * than refused for running past.
+   */
+  readonly overSocket?: boolean;
 }
 
 /**

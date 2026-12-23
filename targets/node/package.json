@@ -1,0 +1,14 @@
+{
+  "name": "@cerebryte-neuron/target-node",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "dependencies": {
+    "@cerebryte-neuron/core": "*"
+  },
+  "devDependencies": {
+    "@cerebryte-neuron/conformance": "*",
+    "@types/node": "^24.19.5"
+  }
+}

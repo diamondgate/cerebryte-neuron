@@ -284,17 +284,41 @@ export interface EdgeOptions {
 }
 
 /** What the operator status needs from the target. */
-export interface OperatorOptions {
+export interface OperatorOptions extends StatusBindings {
   /**
    * The operator token, from the deployment's secret store; undefined leaves the status answering
    * no one, and so does an invalid one, which the edge logs by the setting's name as it is built
    * and counts in edge_config_errors_total for every request it answers.
    */
   readonly token: string | undefined;
+}
+
+/** What the operator status says of the deployment's bindings. */
+export interface StatusBindings {
   /** Which of the edge's rate limits the deployment binds. */
   readonly limits: Readonly<Record<keyof RateLimits, Binding>>;
   /** Whether the deployment binds a metrics sink. */
   readonly metrics: Binding;
+}
+
+/** The operator status's body. */
+export type OperatorStatus = z.infer<typeof operatorStatus>;
+
+/**
+ * The operator status's body for `config` and `bindings`, as the edge serves it, for a target that
+ * serves it on a listener of its own. It holds nothing of a request, so it is made once.
+ */
+export function operatorStatusBody(
+  config: NeuronConfig,
+  { limits, metrics }: StatusBindings,
+): OperatorStatus {
+  return {
+    neuron: { version: VERSION },
+    engine: { commit: ENGINE_COMMIT },
+    fleets: [...config.fleets.values()].map(({ id }) => ({ id, link: 'down' as const })),
+    limits: { ...limits },
+    metrics,
+  };
 }
 
 /** The edge's API, recording its metrics through `metrics`. */
@@ -311,16 +335,9 @@ export function createApp(
   // The setting's name only, never its value. The generic binary's operator keeps this line; the
   // Worker stores no log, so its metrics count every request answered meanwhile.
   for (const setting of configErrors) console.error('neuron_config_error', setting);
-  // The status holds nothing of a request, so it is made once. There is no metrics endpoint here:
-  // on Cloudflare the metrics are in Analytics Engine, and the generic binary will serve them on
-  // its loopback listener, never on the edge.
-  const status = operator && {
-    neuron: { version: VERSION },
-    engine: { commit: ENGINE_COMMIT },
-    fleets: [...config.fleets.values()].map(({ id }) => ({ id, link: 'down' as const })),
-    limits: { ...operator.limits },
-    metrics: operator.metrics,
-  };
+  // There is no metrics endpoint here: on Cloudflare the metrics are in Analytics Engine, and the
+  // generic binary serves them, and its status, on its loopback listener, never on the edge.
+  const status = operator && operatorStatusBody(config, operator);
   // Routes on the path exactly as received, never percent-decoded, so each path has one spelling.
   const app = new OpenAPIHono<Edge>({ getPath: (request) => new URL(request.url).pathname });
   app.notFound((c) => refuse(c, 'not_found'));

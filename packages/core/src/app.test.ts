@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import vector from '../../../spec/engine/session.json' with { type: 'json' };
 import pin from '../../../spec/engine/PIN.json' with { type: 'json' };
 import core from '../package.json' with { type: 'json' };
-import { createApp, type OperatorOptions } from './app.js';
+import { createApp, type OperatorOptions, operatorStatusBody } from './app.js';
 import { parseConfig } from './config.js';
 import {
   noLimits,
@@ -1381,6 +1381,15 @@ describe('GET /v1/operator/status', () => {
       limits: { address: 'unbound', addressSignIn: 'bound', fleetSignIn: 'unbound' },
       metrics: 'unbound',
     });
+  });
+
+  it('serves the body operatorStatusBody gives, for a target to serve elsewhere', async () => {
+    const bindings = {
+      limits: { address: 'bound', addressSignIn: 'unbound', fleetSignIn: 'bound' },
+      metrics: 'unbound',
+    } as const;
+    const res = await operatorApp(bindings).request(STATUS, asOperator());
+    expect(await res.json()).toStrictEqual(operatorStatusBody(config, bindings));
   });
 
   it('lists no fleet with an empty allowlist', async () => {

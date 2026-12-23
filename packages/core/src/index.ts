@@ -1,8 +1,15 @@
-export { createApp, openApiDocument } from './app.js';
-export type { Binding, EdgeOptions, OperatorOptions } from './app.js';
+export { createApp, openApiDocument, operatorStatusBody } from './app.js';
+export type {
+  Binding,
+  EdgeOptions,
+  OperatorOptions,
+  OperatorStatus,
+  StatusBindings,
+} from './app.js';
 export { ConfigError, FLEET_ID_PATTERN, MAXIMUM_FLEETS, parseConfig } from './config.js';
 export type { FleetConfig, NeuronConfig } from './config.js';
 export { CompositeSignatureError, verifyCompositeSignature } from './crypto/composite.js';
+export { errorName } from './error-name.js';
 export {
   allowAll,
   RATE_LIMIT_TIMEOUT_MS,
@@ -13,6 +20,14 @@ export type { RateLimiter, RateLimits } from './limits/limiter.js';
 export { tokenBucket } from './limits/token-bucket.js';
 export type { TokenBucketOptions } from './limits/token-bucket.js';
 export {
+  canonicalAddress,
+  forwardedClientAddress,
+  isLoopbackAddress,
+  isPeerAddress,
+  parseTrustedProxies,
+} from './limits/trusted-proxies.js';
+export type { TrustedProxies } from './limits/trusted-proxies.js';
+export {
   edgeBodyBytesTotal,
   edgeConfigErrorsTotal,
   edgeInternalErrorsTotal,
@@ -20,9 +35,11 @@ export {
   edgeRejectsTotal,
   edgeRequestSeconds,
   edgeRequestsTotal,
+  httpBodyHeldBytes,
+  httpErrorsTotal,
   neuronCatalogue,
 } from './metrics/catalogue.js';
-export type { AnsweredRequest } from './metrics/catalogue.js';
+export type { AnsweredRequest, HttpError } from './metrics/catalogue.js';
 export { encodeJsonMetrics, encodePrometheusText } from './metrics/encoders.js';
 export { fitSample } from './metrics/family.js';
 export type { MetricFamily, MetricKind, MetricLabels, MetricUnit } from './metrics/family.js';
