@@ -92,3 +92,8 @@ jobs:
       - name: Binary bundles and runs
         if: steps.scope.outputs.code == 'true'
         run: npm run bundle:check --workspace @cerebryte-neuron/target-node
+
+      # Builds and runs the example image (targets/node/Dockerfile) on the runner; never pushes it.
+      - name: Example image builds and runs
+        if: steps.scope.outputs.code == 'true'
+        run: .github/scripts/check-image.sh
