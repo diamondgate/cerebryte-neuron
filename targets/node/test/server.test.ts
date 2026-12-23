@@ -86,8 +86,8 @@ async function eventually(check: () => Promise<boolean>): Promise<void> {
   throw new Error('it never held');
 }
 
-/** Long enough for the listener to take in what a socket on loopback just sent. */
-const settled = () => new Promise((resolve) => setTimeout(resolve, 100));
+/** The series of the body bytes the public listener holds. */
+const HELD = 'neuron_http_body_held_bytes';
 
 /** A socket to `port`, everything it receives, and whether the server ended or reset it. */
 function raw(port: number) {
@@ -228,15 +228,18 @@ describe("the client's address", () => {
         socket.on('error', () => resolve());
       });
     }
-    await settled();
+    // Until every hello is done with: answered by the edge, or counted reset without reaching it.
+    const reached = () =>
+      sample(neuron, 'neuron_edge_requests_total{operation="hello",status="503"}');
+    await eventually(
+      async () =>
+        (await reached()) + (await sample(neuron, 'neuron_http_errors_total{error="reset"}')) >=
+          50 && keys.fleetSignIn === (await reached()),
+    );
     // Each hello that reached the edge was keyed by its address; one with no peer never reached it.
     expect(keys.address).toBe(keys.fleetSignIn);
     expect(keys.addressSignIn).toBe(keys.fleetSignIn);
-    const reached = await sample(
-      neuron,
-      'neuron_edge_requests_total{operation="hello",status="503"}',
-    );
-    expect(keys.fleetSignIn).toBe(reached);
+    expect(keys.fleetSignIn).toBe(await reached());
   });
 
   it('does not warn when a proxy is trusted', async () => {
@@ -334,7 +337,7 @@ describe('a body that does not arrive whole', () => {
       `POST ${frames} HTTP/1.1\r\nhost: a\r\ncontent-type: ${SESSION_FRAME}\r\ncontent-length: 100000\r\n\r\n`,
     );
     connection.socket.write(Buffer.alloc(1000));
-    await settled();
+    await eventually(async () => (await sample(neuron, HELD)) === 1000);
     connection.socket.resetAndDestroy();
     await eventually(
       async () =>
@@ -410,7 +413,7 @@ describe('closing', () => {
       `POST ${sessions} HTTP/1.1\r\nhost: a\r\ncontent-type: ${SIGNED_OBJECT}\r\ncontent-length: ${HELLO.length}\r\n\r\n`,
     );
     connection.socket.write(HELLO.subarray(0, 100));
-    await settled();
+    await eventually(async () => (await sample(neuron, HELD)) === 100);
     const closed = neuron.close(10_000);
     await expect(get(neuron, '/health')).rejects.toThrow();
     connection.socket.write(HELLO.subarray(100));
@@ -426,7 +429,13 @@ describe('closing', () => {
     const partway = raw(neuron.address.port);
     partway.socket.write('GET /health HTTP/1.1\r\nhost:');
     const operator = raw(neuron.operatorAddress.port);
-    await settled();
+    // Each listener accepts its connections in order: once a later one is answered, these are
+    // accepted.
+    for (const port of [neuron.address.port, neuron.operatorAddress.port]) {
+      const later = raw(port);
+      later.socket.write(`GET /status HTTP/1.1\r\nhost: 127.0.0.1:${port}\r\n\r\n`);
+      await later.waitFor(/\r\n\r\n/);
+    }
     const started = performance.now();
     await neuron.close(10_000);
     await Promise.all([idle.closed, partway.closed, operator.closed]);
@@ -440,7 +449,8 @@ describe('closing', () => {
     connection.socket.write(
       `POST ${sessions} HTTP/1.1\r\nhost: a\r\ncontent-type: ${SIGNED_OBJECT}\r\ncontent-length: ${HELLO.length}\r\n\r\n`,
     );
-    await settled();
+    connection.socket.write(HELLO.subarray(0, 1));
+    await eventually(async () => (await sample(neuron, HELD)) === 1);
     const started = performance.now();
     await neuron.close(200);
     await connection.closed;
