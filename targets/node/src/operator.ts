@@ -8,7 +8,7 @@
 //   GET /metrics   every metric, in the Prometheus text format, version 0.0.4
 //
 // Anything else is answered 404, with no body, as is any request whose Host is not the listener's
-// own address and port, or localhost and its port: a page elsewhere in a browser on the host, its
+// own address and port, or localhost and its port, either without the port when it is 80: a page elsewhere in a browser on the host, its
 // name rebound to loopback, reaches the listener with its own name as the Host, and is refused.
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -27,6 +27,8 @@ export function operatorHandler(
   const statusBody = JSON.stringify(status);
   const host = family === 'IPv6' ? `[${address}]` : address;
   const hosts = new Set([`${host}:${port}`, `localhost:${port}`]);
+  // A client leaves out the port the scheme defaults to.
+  if (port === 80) for (const name of [host, 'localhost']) hosts.add(name);
   return (incoming: IncomingMessage, res: ServerResponse): void => {
     res.setHeader('cache-control', 'no-store');
     if (!hosts.has(incoming.headers.host?.toLowerCase() ?? '')) {
