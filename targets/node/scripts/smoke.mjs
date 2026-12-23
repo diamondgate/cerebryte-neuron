@@ -1,16 +1,21 @@
 // Runs the bundle, dist/neuron.mjs, as it ships: as its own process, from an environment of its
 // settings alone. It must say where it listens, answer an unknown path 404 and a relay route as the
-// edge does, serve the status on its operator listener, stop on SIGTERM with exit 0, and refuse an
-// invalid setting with exit 1 by its name. Usage, after scripts/bundle.mjs:
+// edge does, serve the committed OpenAPI document, serve the status on its operator listener, stop
+// on SIGTERM with exit 0, and refuse an invalid setting with exit 1 by its name. Each request has
+// REQUEST_TIMEOUT_MS to be answered, so a hang fails at once. Usage, after scripts/bundle.mjs:
 //   node scripts/smoke.mjs
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { get as httpGet } from 'node:http';
 import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, URL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 const BUNDLE = fileURLToPath(new URL('../dist/neuron.mjs', import.meta.url));
+const OPENAPI = new URL('../../../openapi/neuron.openapi.json', import.meta.url);
+const REQUEST_TIMEOUT_MS = 5_000;
 const FLEET = '00000000-0000-4000-8000-000000000000';
 const SETTINGS = {
   NEURON_FLEETS: JSON.stringify({ fleets: [{ id: FLEET }] }),
@@ -32,16 +37,16 @@ function run(env) {
 }
 
 /** A GET of `path` from the listener on `port` of 127.0.0.1: its status, headers and body. */
-function get(port, path) {
+function request(port, path) {
   return new Promise((resolve, reject) => {
-    const request = httpGet({ host: '127.0.0.1', port, path, agent: false }, (res) => {
+    const outgoing = httpGet({ host: '127.0.0.1', port, path, agent: false }, (res) => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', (chunk) => (body += chunk));
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
       res.on('error', reject);
     });
-    request.on('error', reject);
+    outgoing.on('error', reject);
   });
 }
 
@@ -83,6 +88,8 @@ async function served() {
     if (ports === undefined) fail('the bundle never said where it listens', out);
     if (!out.stdout.startsWith('neuron_fleets 1\n')) fail('the bundle logged no fleet count', out);
     const [port, operatorPort] = ports;
+    const get = (on, path) =>
+      within(REQUEST_TIMEOUT_MS, request(on, path), `the answer to GET ${path}`, out);
 
     const unknown = await get(port, '/no-such-path');
     if (unknown.status !== 404) fail(`an unknown path answered ${unknown.status}, not 404`, out);
@@ -97,6 +104,11 @@ async function served() {
       relay.headers['retry-after'] !== '5'
     ) {
       fail(`the relay route answered ${relay.status}, not 503 fleet_link_down`, out);
+    }
+    const openapi = await get(port, '/openapi.json');
+    const committed = JSON.parse(readFileSync(OPENAPI, 'utf8'));
+    if (openapi.status !== 200 || !isDeepStrictEqual(JSON.parse(openapi.body), committed)) {
+      fail('/openapi.json is not openapi/neuron.openapi.json', out);
     }
     const hidden = await get(port, '/status');
     if (hidden.status !== 404) fail('the public listener served the operator status', out);
@@ -133,4 +145,6 @@ async function refused() {
 
 await served();
 await refused();
-process.stdout.write('smoke: dist/neuron.mjs serves, stops on SIGTERM and refuses a bad setting\n');
+process.stdout.write(
+  'smoke: dist/neuron.mjs serves, its OpenAPI document included, stops on SIGTERM and refuses a bad setting\n',
+);
