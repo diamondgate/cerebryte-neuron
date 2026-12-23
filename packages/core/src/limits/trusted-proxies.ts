@@ -35,6 +35,13 @@ interface IpAddress {
   readonly bytes: readonly number[];
 }
 
+/**
+ * The shortest prefix a trusted block may have: /8 for IPv4 and /7 for IPv6, the widest private
+ * blocks (10.0.0.0/8, fc00::/7). A wider one, 0.0.0.0/0 and ::/0 above all, is no list of proxies
+ * but much of the Internet, and would let its clients name their own addresses.
+ */
+const MINIMUM_PREFIX = { 4: 8, 6: 7 } as const;
+
 /** The addresses whose first `prefix` bits are those of `bytes`. */
 interface AddressBlock extends IpAddress {
   readonly prefix: number;
@@ -50,7 +57,7 @@ export interface TrustedProxies {
  * each trimmed of spaces and tabs. Unset or blank lists none. Throws ConfigError, naming the
  * entry's position but never quoting it, for an entry that is empty, not an address, a prefix
  * that is out of range or written with a leading zero, a block with bits set past its prefix, or
- * a block of every address of its version (0.0.0.0/0, ::/0, or ::ffff:0:0/96, which is 0.0.0.0/0).
+ * a block wider than MINIMUM_PREFIX allows (an IPv4-mapped block by its IPv4 prefix).
  */
 export function parseTrustedProxies(text: string | undefined): TrustedProxies {
   if (text === undefined || trimmed(text) === '') return { blocks: [] };
@@ -61,9 +68,8 @@ export function parseTrustedProxies(text: string | undefined): TrustedProxies {
         `trusted proxies: entry ${index + 1} is not an IP address or a CIDR block`,
       );
     }
-    // A block of every address would let any client name its own address.
-    if (block.prefix === 0) {
-      throw new ConfigError(`trusted proxies: entry ${index + 1} trusts every client`);
+    if (block.prefix < MINIMUM_PREFIX[block.version]) {
+      throw new ConfigError(`trusted proxies: entry ${index + 1} trusts too many addresses`);
     }
     return block;
   });

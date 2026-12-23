@@ -127,11 +127,11 @@ describe('readSettings', () => {
     );
   });
 
-  it.each(['0.0.0.0/0', '::/0', '::ffff:0:0/96'])(
-    'refuses trusted proxies of %s, which trusts every client',
+  it.each(['0.0.0.0/0', '::/0', '::ffff:0:0/96', '0.0.0.0/7', 'fc00::/6'])(
+    'refuses trusted proxies of %s, which trusts too many addresses',
     (block) => {
       expect(refusal({ NEURON_TRUSTED_PROXIES: `127.0.0.1, ${block}` })).toBe(
-        'NEURON_TRUSTED_PROXIES: trusted proxies: entry 2 trusts every client',
+        'NEURON_TRUSTED_PROXIES: trusted proxies: entry 2 trusts too many addresses',
       );
     },
   );

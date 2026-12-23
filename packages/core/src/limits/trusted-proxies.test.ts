@@ -28,16 +28,21 @@ describe('parseTrustedProxies', () => {
 
   it('takes addresses and blocks of either version, trimmed of spaces and tabs', () => {
     const { blocks } = parseTrustedProxies(
-      ' 192.0.2.1,\t198.51.100.0/24 ,2001:db8::1, 2001:db8:a::/48,0.0.0.0/1,::/1 ',
+      ' 192.0.2.1,\t198.51.100.0/24 ,2001:db8::1, 2001:db8:a::/48,10.0.0.0/8,fc00::/7 ',
     );
     expect(blocks.map(({ version, prefix }) => [version, prefix])).toStrictEqual([
       [4, 32],
       [4, 24],
       [6, 128],
       [6, 48],
-      [4, 1],
-      [6, 1],
+      [4, 8],
+      [6, 7],
     ]);
+  });
+
+  it('takes an IPv4-mapped block of /104, which is /8', () => {
+    const { blocks } = parseTrustedProxies('::ffff:10.0.0.0/104');
+    expect(blocks.map(({ version, prefix }) => [version, prefix])).toStrictEqual([[4, 8]]);
   });
 
   it('takes an IPv4-mapped address or block as IPv4', () => {
@@ -55,9 +60,14 @@ describe('parseTrustedProxies', () => {
     ['::/0', '::/0', 1],
     ['::ffff:0:0/96, which is 0.0.0.0/0', '::ffff:0:0/96', 1],
     ['::ffff:0.0.0.0/96', '192.0.2.1,::ffff:0.0.0.0/96', 2],
-  ])('refuses %s, which trusts every client', (_, text, position) => {
+    ['an IPv4 block of /7', '0.0.0.0/7', 1],
+    ['an IPv4 block of /1', '128.0.0.0/1', 1],
+    ['an IPv6 block of /6', '2001:db8::1, fc00::/6', 2],
+    ['an IPv6 block of /1', '::/1', 1],
+    ['an IPv4-mapped block of /103, which is /7', '::ffff:0.0.0.0/103', 1],
+  ])('refuses %s, which trusts too many addresses', (_, text, position) => {
     expect(() => parseTrustedProxies(text)).toThrow(
-      new ConfigError(`trusted proxies: entry ${position} trusts every client`),
+      new ConfigError(`trusted proxies: entry ${position} trusts too many addresses`),
     );
   });
 
@@ -191,7 +201,7 @@ describe('forwardedClientAddress', () => {
     });
 
     it('trusts no address of the other version than its block', () => {
-      const half4 = parseTrustedProxies('0.0.0.0/1');
+      const half4 = parseTrustedProxies('127.0.0.0/8');
       expect(forwardedClientAddress('127.0.0.1', CLIENT, half4)).toBe(CLIENT);
       expect(forwardedClientAddress('2001:db8::1', CLIENT, half4)).toBe('2001:db8:0:0:0:0:0:1');
     });

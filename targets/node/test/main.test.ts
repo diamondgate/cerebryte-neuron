@@ -170,9 +170,9 @@ describe('an invalid setting', () => {
       'NEURON_TRUSTED_PROXIES: trusted proxies: entry 2 is not an IP address or a CIDR block',
     ],
     [
-      'NEURON_TRUSTED_PROXIES trusting every client',
+      'NEURON_TRUSTED_PROXIES trusting too many addresses',
       { NEURON_TRUSTED_PROXIES: '0.0.0.0/0' },
-      'NEURON_TRUSTED_PROXIES: trusted proxies: entry 1 trusts every client',
+      'NEURON_TRUSTED_PROXIES: trusted proxies: entry 1 trusts too many addresses',
     ],
     [
       'NEURON_MAX_CONNECTIONS not an integer in range',
