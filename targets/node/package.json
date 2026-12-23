@@ -4,11 +4,16 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
+  "scripts": {
+    "bundle": "node scripts/bundle.mjs",
+    "bundle:check": "node scripts/bundle.mjs && node scripts/smoke.mjs"
+  },
   "dependencies": {
     "@cerebryte-neuron/core": "*"
   },
   "devDependencies": {
     "@cerebryte-neuron/conformance": "*",
-    "@types/node": "^24.19.5"
+    "@types/node": "^24.19.5",
+    "esbuild": "0.28.2"
   }
 }

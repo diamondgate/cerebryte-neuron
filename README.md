@@ -66,6 +66,7 @@ npm test
 npm run spec:check   # spec/engine matches the pinned engine commit
 npm run types:check --workspace @cerebryte-neuron/target-cloudflare    # Worker types match wrangler.jsonc
 npm run bundle:check --workspace @cerebryte-neuron/target-cloudflare   # the Worker bundles from source
+npm run bundle:check --workspace @cerebryte-neuron/target-node         # the binary bundles into one file, and runs
 ```
 
 CI runs all of these. After changing `targets/cloudflare/wrangler.jsonc` or bumping wrangler, regenerate the Worker types with `npm run types --workspace @cerebryte-neuron/target-cloudflare` and commit `worker-configuration.d.ts`. The `types` and `types:check` scripts pass wrangler `--env-file /dev/null`, so the types never take a name from a local `.dev.vars` or `.env`.
