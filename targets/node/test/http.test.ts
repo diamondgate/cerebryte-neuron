@@ -190,18 +190,19 @@ describe('the body bytes held', () => {
     for (const connection of [...silent, sent]) connection.socket.destroy();
   });
 
-  it('are held to 256 MiB, but for a chunk a body and the body held longest, with no deadlock', async () => {
+  it('are held to 128 MiB, but for a chunk a body and the body held longest, with no deadlock', async () => {
     const { port, held, mostHeld, counted } = await serve(reading);
     const length = 4 * MiB;
     const first = length - 256 * 1024;
-    const bodies = 70;
+    const budget = 128 * MiB;
+    const bodies = 40;
     const request = post('/x', length);
     const connections = Array.from({ length: bodies }, () => raw(port));
     // Part of every body, more than the budget in all: each body holds bytes, and waits for more.
     for (const { socket } of connections)
       socket.write(request.subarray(0, request.length - 256 * 1024));
-    await until(() => held() >= 256 * MiB, 30_000);
-    expect(bodies * first).toBeGreaterThan(256 * MiB);
+    await until(() => held() >= budget, 30_000);
+    expect(bodies * first).toBeGreaterThan(budget);
     // The rest: each body is read in the end, as the one held longest never waits.
     for (const { socket } of connections)
       socket.write(request.subarray(request.length - 256 * 1024));
@@ -213,7 +214,7 @@ describe('the body bytes held', () => {
       }),
     );
     expect(answers).toStrictEqual(answers.map(() => 'HTTP/1.1 200 OK'));
-    expect(mostHeld()).toBeLessThanOrEqual(256 * MiB + length + bodies * (64 << 10));
+    expect(mostHeld()).toBeLessThanOrEqual(budget + length + bodies * (64 << 10));
     // Each body made to wait is counted once.
     const waited = counted.filter((error) => error === 'body_budget').length;
     expect(waited).toBeGreaterThan(0);

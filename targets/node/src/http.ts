@@ -85,12 +85,13 @@ const BODY_HIGH_WATER_MARK = 64 << 10;
 
 /**
  * The most body bytes the requests being read hold at once, but for what the budget's comment
- * allows past it: 256 MiB, some 60 frames of the largest size. The edge's buffer for a body holds
- * at most twice what has arrived, and three times while it grows, so the bodies cost at most about
- * twice the budget, and briefly more; measured, 200 frames stalled near their end cost about
- * 525 MB, the bytes Node holds for each connection included.
+ * allows past it: 128 MiB, some 30 frames of the largest size, for a small host. The edge's buffer
+ * for a body holds at most twice what has arrived, and three times while it grows, so the bodies
+ * cost at most about twice the budget, and briefly more; measured, 100 frames stalled near their
+ * end held the budget with a process of about 275 MB in all, the bytes Node holds for each
+ * connection included.
  */
-const BODY_BUDGET = 256 << 20;
+const BODY_BUDGET = 128 << 20;
 
 /** As much as a socket reads at once: the room a body is let on for when the budget frees. */
 const CHUNK = 64 << 10;
