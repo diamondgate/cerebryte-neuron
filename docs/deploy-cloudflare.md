@@ -108,7 +108,7 @@ npm run bundle:check --workspace @cerebryte-neuron/target-cloudflare
 - 10 hellos per 60 s per address.
 - 120 hellos per 60 s per fleet.
 
-Each `period` must be 10 or 60. Counts are per Cloudflare location and approximate.
+Each `period` must be 10 or 60. Counts are per Cloudflare location and approximate, so a burst can at first get more through than the limit.
 
 **Leave these alone:**
 
@@ -131,7 +131,7 @@ npx wrangler deploy --config "$NEURON_CONFIG" --message "neuron $(git rev-parse 
 
 ### If Cloudflare refuses an upload
 
-Neuron checks `NEURON_FLEETS` and `NEURON_OPERATOR_TOKEN` as it starts, and Cloudflare runs that startup when a new version is uploaded. For `wrangler deploy`, Cloudflare documents the result: a version with an invalid value is refused with error 10021, the version already live keeps serving, and on a first deploy nothing is deployed. `wrangler secret put` also uploads a new version and should be refused the same way; check `/health` after it to be sure. wrangler ends like this:
+Neuron checks `NEURON_FLEETS` as it starts, and Cloudflare runs that startup when `wrangler deploy` uploads a new version. Cloudflare documents the result: a version with an invalid value is refused with error 10021, the version already live keeps serving, and on a first deploy nothing is deployed. wrangler ends like this:
 
 ```text
 ✘ [ERROR] A request to the Cloudflare API (/accounts/<account-id>/workers/scripts/<worker-name>…) failed.
@@ -141,15 +141,15 @@ Neuron checks `NEURON_FLEETS` and `NEURON_OPERATOR_TOKEN` as it starts, and Clou
 
 The message names what is wrong, never the value:
 
-| Message                                                | Cause                                                                                                                                      |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `fleet configuration is not JSON`                      | `NEURON_FLEETS` is not JSON                                                                                                                |
-| `fleet configuration: <field> is not valid (<code>)`   | A field is missing, unknown or mistyped, or a fleet id is not a lowercase UUID. More than 64 fleets gives `fleets is not valid (too_big)`. |
-| `fleet configuration: fleets.<n>.id is listed twice`   | A fleet is listed twice                                                                                                                    |
-| `operator token is not 43 to 512 base64url characters` | Wrong length, a character outside `A-Z a-z 0-9 - _`, or empty                                                                              |
-| `operator token in hex is shorter than 64 digits`      | All hex digits, but fewer than 64                                                                                                          |
+| Message                                              | Cause                                                                                                                                      |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `fleet configuration is not JSON`                    | `NEURON_FLEETS` is not JSON                                                                                                                |
+| `fleet configuration: <field> is not valid (<code>)` | A field is missing, unknown or mistyped, or a fleet id is not a lowercase UUID. More than 64 fleets gives `fleets is not valid (too_big)`. |
+| `fleet configuration: fleets.<n>.id is listed twice` | A fleet is listed twice                                                                                                                    |
 
 `wrangler deploy --dry-run` doesn't run the startup, so it doesn't catch these.
+
+`wrangler secret put` does not run that startup check, so Cloudflare does not refuse an invalid operator token. Neuron does not stop for one either: it switches the operator status off, so that path answers 404 like an unknown path, even to the token you stored, and keeps relaying. While it lasts, every request is counted in `edge_config_errors_total{setting="operator_token"}`, which is `double5` in Analytics Engine (step 7). Step 5 checks the format before the upload.
 
 ## 5. Set the operator token
 
@@ -157,7 +157,7 @@ The message names what is wrong, never the value:
 
 `NEURON_OPERATOR_TOKEN` is a Worker secret that guards `GET /v1/operator/status`. It grants reading that status and nothing else. It is not admission, and it gives no access to any fleet or its traffic.
 
-The token is optional. Without it, the path answers everyone with 404, like an unknown path.
+The token is optional. Without it, or with an invalid one, the path answers everyone with 404, like an unknown path.
 
 ### Generate one
 
@@ -176,10 +176,7 @@ Save the result in your password manager before you set it. Never put it in `wra
 - A token that is all hex needs at least 64 characters.
 - No whitespace and no `=` padding. wrangler trims trailing whitespace before it uploads; whitespace anywhere else makes the token invalid.
 
-Cloudflare refuses an invalid token with one of these errors, which never print the value:
-
-- `operator token is not 43 to 512 base64url characters`
-- `operator token in hex is shorter than 64 digits`
+Neither Cloudflare nor Neuron refuses an invalid token. Neuron switches the operator status off instead: the path answers 404, as with no token, while the relay keeps running and `edge_config_errors_total{setting="operator_token"}` counts every request. So check the format before you put the token, as Option 1 below does.
 
 ### Set it
 
@@ -197,21 +194,27 @@ Option 1: read it into a variable without echo, then pipe it in. Run this line a
 read -rs NEURON_OPERATOR_TOKEN
 ```
 
-Then pipe it to wrangler:
+Then check its format and pipe it to wrangler. This works in bash and zsh:
 
 ```sh
-[ -n "$NEURON_OPERATOR_TOKEN" ] && printf %s "$NEURON_OPERATOR_TOKEN" | npx wrangler secret put NEURON_OPERATOR_TOKEN --config "$NEURON_CONFIG"
+if [[ "$NEURON_OPERATOR_TOKEN" =~ ^[A-Za-z0-9_-]+$ && ${#NEURON_OPERATOR_TOKEN} -ge 43 && ${#NEURON_OPERATOR_TOKEN} -le 512 && ( ! "$NEURON_OPERATOR_TOKEN" =~ ^[0-9A-Fa-f]+$ || ${#NEURON_OPERATOR_TOKEN} -ge 64 ) ]]; then
+  printf %s "$NEURON_OPERATOR_TOKEN" | npx wrangler secret put NEURON_OPERATOR_TOKEN --config "$NEURON_CONFIG"
+else
+  echo 'Not a valid operator token: nothing was uploaded.' >&2
+fi
 ```
 
-Option 2: run the command by itself and paste the token at the hidden prompt.
+If it prints `Not a valid operator token`, nothing was uploaded. Check that you pasted the whole token, or generate a new one as above, and run both steps again.
+
+Option 2: run the command by itself and paste the token at the hidden prompt. This checks nothing before the upload, so check the status afterwards.
 
 ```sh
 npx wrangler secret put NEURON_OPERATOR_TOKEN --config "$NEURON_CONFIG"
 ```
 
-> **Warning:** when stdin is piped and empty, `wrangler secret put` sends an empty token, with only a warning. Cloudflare should refuse it with error 10021, so that the live version keeps its old token, or none if it had none. The `[ -n "$NEURON_OPERATOR_TOKEN" ] &&` guard in Option 1 prevents this.
+> **Warning:** when stdin is piped and empty, `wrangler secret put` sends an empty token, with only a warning. That empty token switches the operator status off, as any invalid token does, until you put a valid one. The format check in Option 1 prevents this.
 
-The secret takes effect as soon as Cloudflare serves the new version: `secret put` makes a new version and deploys it. Later deploys do not delete it. After any `secret put`, check `/health`, then the status.
+The secret takes effect as soon as Cloudflare serves the new version: `secret put` makes a new version and deploys it. Later deploys do not delete it. After any `secret put`, check `/health`, then the status with the token (below). A 404 from the status while `/health` answers means the stored token is invalid or is not the one you hold (see [If you get a 404](#if-you-get-a-404)).
 
 ### Use it
 
@@ -259,19 +262,20 @@ Every authentication mistake returns a plain 404, identical to an unknown path, 
 5. The method is `GET` or `HEAD`.
 6. The URL is your hostname followed by exactly `/v1/operator/status`, with no trailing slash and nothing percent-encoded. A query string is ignored.
 7. You have not rolled back since you set the token. A rollback brings back the token the older version had, or none (step 9).
+8. The stored token is valid. An invalid one switches the status off, so every request to it gets a 404, while the relay keeps running. You can see this in the metrics: `edge_config_errors_total{setting="operator_token"}` (`double5`, step 7) counts every request while it lasts. Put a valid token, checked as in [Set it](#set-it).
 
-If `/health` fails too, the problem is not the token. If it fails right after a `secret put` with a Cloudflare error page (1101 or 1105), the new value was not refused at upload: put a valid token at once. Otherwise check the route: the hostname must be the one in your config's `routes`, it must point at the Worker you deployed and not the placeholder `secret put` can create, and a new custom domain can take a few minutes to get its certificate. On Workers Free, the account's 100,000 requests a day may be spent (Cloudflare error 1027).
+If `/health` fails too, the problem is not the token. Check the route: the hostname must be the one in your config's `routes`, it must point at the Worker you deployed and not the placeholder `secret put` can create, and a new custom domain can take a few minutes to get its certificate. On Workers Free, the account's 100,000 requests a day may be spent (Cloudflare error 1027).
 
 ### Rate limit
 
-The limit is 120 requests a minute per address (an IPv6 address counts by its /64), counted per Cloudflare location. Over the limit, every path except `/health` and `/openapi.json` gets 429 `{"reason":"rate_limited"}` with `Retry-After: 10`, before the token is checked.
+The limit is 120 requests a minute per address (an IPv6 address counts by its /64), counted per Cloudflare location and approximately, so a burst can at first get more through. Over the limit, every path except `/health` and `/openapi.json` gets 429 `{"reason":"rate_limited"}` with `Retry-After: 10`, before the token is checked.
 
 ### Rotate or remove it
 
 To rotate:
 
 1. Generate a new token.
-2. Run `secret put` with it. The old token stops working as soon as Cloudflare serves the new version.
+2. Run `secret put` with it, checking its format as in [Set it](#set-it). The old token stops working as soon as Cloudflare serves the new version. An invalid new token does not stop the relay, but the status stays off until you put a valid one.
 3. Update your password manager.
 4. Check the status with the new token.
 
@@ -303,7 +307,7 @@ curl -sS https://neuron.example.com/openapi.json
 curl -i "https://neuron.example.com/v1/fleets/$FLEET_ID/sessions/responder"
 ```
 
-The 503 is expected until the coordinator link exists. Then check the operator status as in step 5.
+The 503 is expected until the coordinator link exists. Right after a first deploy on a new custom domain, Cloudflare can answer error 1104 for a few seconds; retry. Then check the operator status as in step 5.
 
 To debug, stream live events:
 
@@ -315,7 +319,7 @@ The events are not stored, but they show request details in your terminal.
 
 ## 7. Metrics
 
-Neuron writes one Analytics Engine data point per answered request. [`targets/cloudflare/src/metrics.ts`](../targets/cloudflare/src/metrics.ts) defines the columns.
+Neuron writes one Analytics Engine data point per answered request. [`targets/cloudflare/src/metrics.ts`](../targets/cloudflare/src/metrics.ts) defines the columns. `double5` is 1 on each point answered while the operator token is invalid, so `SUM(_sample_interval * double5)` above 0 (`edge_config_errors_total`) means the stored token needs replacing.
 
 To query them, you need an API token with Account > Account Analytics > Read. This example counts requests by operation and status over the last day. Replace `neuron_metrics` with your dataset name.
 
@@ -392,4 +396,4 @@ The chosen version becomes the active deployment at once. Keep in mind:
 npx wrangler delete --config "$NEURON_CONFIG"
 ```
 
-This deletes the Worker, and its secrets with it. Cloudflare does not document whether the Analytics Engine dataset survives. The dataset is not scoped to the Worker, so assume the data stays until its three-month retention runs out.
+This deletes the Worker, and its secrets with it. wrangler may print a warning about a missing Memberships permission and still delete the Worker; to confirm, run `npx wrangler deployments list --config "$NEURON_CONFIG"`, which should no longer find it. If the hostname afterwards answers Cloudflare error 1016, a DNS record still points somewhere: check the zone for a leftover record. Cloudflare does not document whether the Analytics Engine dataset survives. The dataset is not scoped to the Worker, so assume the data stays until its three-month retention runs out.

@@ -36,7 +36,7 @@ npm run bundle:check --workspace @cerebryte-neuron/target-cloudflare   # the Wor
 
 CI runs all of these. After changing `targets/cloudflare/wrangler.jsonc` or bumping wrangler, regenerate the Worker types with `npm run types --workspace @cerebryte-neuron/target-cloudflare` and commit `worker-configuration.d.ts`. The `types` and `types:check` scripts pass wrangler `--env-file /dev/null`, so the types never take a name from a local `.dev.vars` or `.env`.
 
-The Worker's one secret, `NEURON_OPERATOR_TOKEN`, guards the read-only operator status at `/v1/operator/status`; without it, that path answers as one Neuron does not serve. For `wrangler dev`, copy `targets/cloudflare/.dev.vars.example` to `.dev.vars`, which git ignores, and generate a token as it says. A deployment sets it with `wrangler secret put`, never in `wrangler.jsonc`.
+The Worker's one secret, `NEURON_OPERATOR_TOKEN`, guards the read-only operator status at `/v1/operator/status`; without it, or with an invalid one, that path answers as one Neuron does not serve, and the relay keeps running. For `wrangler dev`, copy `targets/cloudflare/.dev.vars.example` to `.dev.vars`, which git ignores, and generate a token as it says. A deployment sets it with `wrangler secret put`, never in `wrangler.jsonc`.
 
 The API is OpenAPI-first: `openapi/neuron.openapi.json` is the committed document the app serves at `/openapi.json`, and `npm test` fails when the two differ. After changing a route, run `npm run openapi:write` and commit the result.
 
