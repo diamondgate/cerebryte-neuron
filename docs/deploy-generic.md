@@ -18,7 +18,7 @@ A deployment today proves the edge only: routing, the checks on paths, sizes and
 - A Linux host, with Node.js 24 to run the bundle under systemd (step 5), or Docker to run the example image (step 6). The bundle is plain JavaScript with no native code, so it runs wherever Node.js 24 runs; systemd and Docker are the examples this repo's CI checks.
 - To build: git, npm and Node.js 24 (the version in `.nvmrc`). You can build on another machine and copy one file to the host.
 - A hostname for Neuron, such as `neuron.example.com`, whose DNS records point at the host, for example `192.0.2.10` and `2001:db8::10`.
-- A reverse proxy that terminates TLS for that hostname, on the same host: step 7 has examples for Caddy and nginx. Only the proxy's port, 443, needs to be reachable from outside; the binary listens on loopback.
+- A reverse proxy that terminates TLS for that hostname, on the same host: step 7 has examples for Caddy and nginx. Only the proxy's ports need to be reachable from outside: 443, and 80 if the certificate is proved over ACME's HTTP-01 challenge (step 7). The binary listens on loopback.
 - About 768 MiB of memory for Neuron at the default of 1024 connections (see [Sizing](#sizing)).
 
 ## 2. Get the code
@@ -49,7 +49,7 @@ npm run bundle:check --workspace @cerebryte-neuron/target-node
 
 This writes `targets/node/dist/neuron.mjs`, then runs it once as a smoke check: it must listen, answer the edge's routes and the operator status, stop on SIGTERM with exit 0, and refuse an invalid setting. `npm run bundle --workspace @cerebryte-neuron/target-node` builds it without the check.
 
-`neuron.mjs` is the whole binary: Neuron, its shared core and their dependencies in one ES module file of about 2 MB, not minified, so you can read it. It imports nothing but Node's built-in modules, and the build fails if it would. The licences of the third-party packages in it are at its end. Copy that one file to the host; it needs no `node_modules`.
+`neuron.mjs` is the whole binary: Neuron, its shared core and their dependencies in one ES module file of about 1 MB, not minified, so you can read it. It imports nothing but Node's built-in modules, and the build fails if it would. Neuron's own licence, Apache-2.0, and those of the third-party packages in it are at its end. Copy that one file to the host; it needs no `node_modules`.
 
 ## 4. Configure
 
@@ -72,7 +72,7 @@ NEURON_FLEETS={"fleets":[{"id":"00000000-0000-4000-8000-000000000000"}]}
 NEURON_TRUSTED_PROXIES=127.0.0.1, ::1
 ```
 
-Write each value unquoted, as above. systemd's `EnvironmentFile=` and `docker run --env-file` both take such a line as it is written, but Docker keeps quotes as part of the value, which makes the JSON invalid. Nothing in the file is secret; keep it owned by root and writable by root alone.
+Write each value unquoted, as above, with no backslash in it and no space or tab after it. systemd's `EnvironmentFile=` and `docker run --env-file` then both take each line as it is written. They differ otherwise: Docker keeps quotes and trailing spaces as part of the value, where systemd strips them, and systemd reads a backslash as an escape, where Docker keeps it. Nothing in the file is secret; keep it owned by root and writable by root alone.
 
 An empty variable is taken as unset. One that is missing or invalid stops the binary before it listens, exiting 1 with a line that names the variable and never quotes its value, such as `neuron_config_error NEURON_FLEETS: fleet configuration is not JSON`. As it starts, it logs the number of fleets and where each listener listens; on SIGTERM or SIGINT it stops taking connections, closes those with no request in flight, lets the requests in flight finish for up to 5 seconds, and exits 0. A second signal while it stops exits 1 at once. It logs nothing of the requests it serves.
 
@@ -84,7 +84,7 @@ The public listener closes a connection past `NEURON_MAX_CONNECTIONS` as it acce
 
 Besides the 128 MiB of bodies, and the edge's buffers for them, which can reach about twice that, count about 192 KiB for each connection: about 128 KiB for what Node reads of a connection it has stopped reading, and up to one 64 KiB chunk for each body being read past the budget. At the default of 1024 connections, that is about 192 MiB more. With Node's own memory, about 80 MiB, that is about 530 MiB at the worst.
 
-- **Memory.** Cap the process at 768 MiB: `MemoryMax=768M` in the example unit, `--memory 768m` for a container. Raise it by about 192 MiB for each 1024 connections more. Past the cap, the kernel kills the process, and systemd or Docker starts it again.
+- **Memory.** Cap the process at 768 MiB, with no swap: `MemoryMax=768M` and `MemorySwapMax=0` in the example unit, `--memory 768m --memory-swap 768m` for a container (the same figure twice gives it no swap). Raise both by about 192 MiB for each 1024 connections more. Past the cap, with no swap to spill into, the kernel kills the process, and systemd or Docker starts it again.
 - **Open files.** Each connection is one, so give the process well more than `NEURON_MAX_CONNECTIONS`: the example unit sets `LimitNOFILE=4096`. Node raises its own soft limit to the hard limit as it starts.
 
 ### Operator listener
@@ -106,11 +106,13 @@ systemctl status neuron.service
 journalctl -u neuron.service
 ```
 
-The unit runs the binary as a user systemd makes for each run (`DynamicUser=yes`), with no capabilities, since its ports are above 1024, a read-only view of the system, and a system call filter. It restarts it on failure, and gives it 15 seconds to stop, past its 5-second grace. It leaves out `MemoryDenyWriteExecute=`: V8 compiles JavaScript to machine code as it runs, which that setting forbids. `systemd-analyze security neuron.service` shows what the sandbox covers. CI runs `systemd-analyze verify` on the unit and starts the bundle under it.
+The unit runs the binary as a user systemd makes for each run (`DynamicUser=yes`), with no capabilities, since its ports are above 1024, a read-only view of the system, and a system call filter. It restarts it on failure, and gives it 15 seconds to stop, past its 5-second grace. It leaves out `MemoryDenyWriteExecute=`: V8 compiles JavaScript to machine code as it runs, which that setting forbids. `systemd-analyze security neuron.service` shows what the sandbox covers.
+
+CI checks the unit on its Ubuntu runner: `systemd-analyze verify --recursive-errors=no` must find no warning in it (an unknown directive, an invalid value, an `ExecStart=` that cannot run), and, installed as above with only `ExecStart=`'s path to node changed, the bundle must start under its sandbox, serve, and stop with exit 0. That proves the unit on that runner's systemd alone: run `systemd-analyze verify --recursive-errors=no neuron.service` on your own host too.
 
 ## 6. Run in a container
 
-`targets/node/Dockerfile` is an example image: it builds the bundle and runs only `neuron.mjs` on `node:24-slim`, as the image's unprivileged `node` user. Build it from the checkout's root, which is its build context; the root `.dockerignore` lets in only what the build needs, and never a file named as a secret:
+`targets/node/Dockerfile` is an example image: it builds the bundle and runs only `neuron.mjs`, with Neuron's `LICENSE` beside it, on `node:24-slim`, as the image's unprivileged `node` user. Build it from the checkout's root, which is its build context; the root `.dockerignore` lets in only what the build needs, and never a file named as a secret. The build copies the project's `.npmrc` for its settings alone: never write a registry token into it, since an image keeps every layer; the Dockerfile shows how to pass one as a build secret instead.
 
 ```sh
 docker build -f targets/node/Dockerfile -t neuron .
@@ -120,19 +122,23 @@ In your own copy of the Dockerfile, pin `node:24-slim` by digest. Then run it, p
 
 ```sh
 docker run -d --name neuron --restart unless-stopped \
-  --read-only --cap-drop ALL --security-opt no-new-privileges --memory 768m \
+  --read-only --cap-drop ALL --security-opt no-new-privileges --memory 768m --memory-swap 768m \
   -p 127.0.0.1:8080:8080 --env-file /etc/neuron/neuron.env \
   neuron
 ```
 
 - **Listener.** The image sets `NEURON_LISTEN=0.0.0.0:8080`, every IPv4 interface of the container. On a Docker network with IPv6, set `[::]:8080` instead (see [Dual stack](#dual-stack)).
-- **Trusted proxies.** A proxy on the host reaches the container through Docker, so the peer the binary sees is not `127.0.0.1` but, with Docker's default bridge network, the bridge's gateway. List that address in `NEURON_TRUSTED_PROXIES`; this prints it:
+- **Trusted proxies.** A proxy on the host reaches the container through Docker, so the peer the binary sees is not `127.0.0.1` but, with Docker's default bridge network, the bridge's gateway. List that address in `NEURON_TRUSTED_PROXIES`, and only while the port is published on `127.0.0.1` alone, as above. This prints it:
 
   ```sh
   docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}'
   ```
 
-  On a network of your own, list that network's gateway instead.
+  On a network of your own, list that network's gateway instead, on the same terms.
+
+  **Never publish the port on every address (`-p 8080:8080`), or on an IPv6 address of the host, while the gateway is listed.** With Docker's default userland proxy, a client that reaches such a port over IPv6 is carried to an IPv4-only container by that proxy, and arrives from the gateway: trusted, it then names its own address in `X-Forwarded-For`, and escapes its limit. Even with the port on loopback alone, every process on the host arrives as the gateway, just as it arrives as `127.0.0.1` at a binary outside a container. Listing the gateway, or loopback, trusts every process on the host.
+
+  For a proxy in another container on a user-defined network shared with Neuron, list the proxy container's own address instead, fixed with `docker run --ip`, or a subnet that holds no container but proxies; never the gateway. Neuron's port then needs no publishing at all.
 
 - **Stopping.** The binary is PID 1, with no shell or init before it; it handles SIGTERM itself and starts no child process. `docker stop` sends SIGTERM and waits 10 seconds by default, past the 5-second grace.
 - **Health.** The image's health check fetches the operator status from inside the container every 30 seconds. `docker inspect --format '{{.State.Health.Status}}' neuron` shows the result.
@@ -144,7 +150,7 @@ docker run -d --name neuron --restart unless-stopped \
 
   To scrape metrics, run the scraper in the container's network namespace (`docker run --network container:neuron ...`), or run Neuron with `--network host`. With host networking the container's loopback is the host's: set `NEURON_LISTEN=127.0.0.1:8080`, since the image's `0.0.0.0:8080` would then listen on every interface of the host, leave out `-p`, and list `127.0.0.1, ::1` as for a proxy on the host.
 
-CI builds this image and runs it as above, checks that it becomes healthy, serves the edge, takes a client's address from a proxy on the host through the bridge's gateway, and exits 0 when stopped.
+CI builds this image and runs it as above, its port on `127.0.0.1` alone, and checks that it becomes healthy, serves the edge, takes a client's address from a proxy on the host through the bridge's gateway, and exits 0 when stopped.
 
 ## 7. Put a TLS proxy in front
 
@@ -169,11 +175,11 @@ neuron.example.com {
 }
 ```
 
-- Caddy gets and renews the site's certificate itself.
+- Caddy gets and renews the site's certificate itself, over ACME's HTTP-01 challenge on port 80 or its TLS-ALPN-01 challenge on 443, both enabled by default; keep both ports reachable, or at least 443.
 - `keepalive 4s` keeps idle connections under the binary's 5 seconds. Caddy's default is 2 minutes, and its documentation warns that a keep-alive longer than the upstream's fails requests with "connection reset by peer": Go retries idempotent ones, and Caddy answers 502 to the rest.
 - `versions 1.1`: the binary speaks HTTP/1.1 alone.
 - `X-Forwarded-For`: from a client it does not trust, which by default is every client, Caddy ignores the header the client sent and sends the address it saw alone. From a proxy listed in its `trusted_proxies`, it appends the address it saw to what that proxy sent. Either way, the rightmost entry is the address Caddy saw.
-- Framing: Caddy runs on Go's HTTP server, which accepts one `Transfer-Encoding` only, `chunked`, takes it over any `Content-Length` and closes the connection after such a request, and refuses conflicting `Content-Length` values. Caddy then frames the request it sends the binary itself.
+- Framing: Caddy runs on Go's HTTP server, which accepts one `Transfer-Encoding` only, `chunked`, takes it over any `Content-Length`, and refuses conflicting `Content-Length` values. Caddy then frames the request it sends the binary itself.
 
 ### nginx
 
@@ -204,7 +210,7 @@ server {
 }
 ```
 
-- Point `ssl_certificate` and `ssl_certificate_key` at the certificate and key for the hostname, kept current by your ACME client.
+- Point `ssl_certificate` and `ssl_certificate_key` at the certificate and key for the hostname, kept current by your ACME client. A client that proves the hostname over ACME's HTTP-01 challenge, as certbot does with nginx, needs port 80 reachable too, with a server block on it that serves the challenge.
 - `keepalive_timeout 4s` in the `upstream` block keeps idle connections to the binary under its 5 seconds; nginx's default is 60 seconds. `keepalive`, HTTP/1.1 to the upstream and an empty `Connection` header are nginx's defaults from 1.29.7 on, and needed before it.
 - `client_max_body_size 5m`: nginx's default of 1 MiB would refuse the largest frames before the binary saw them. A body past the edge's own limit reaches the binary, which answers it.
 - `X-Forwarded-For`: nginx sends none unless told to. `$proxy_add_x_forwarded_for` is the header the client sent with the address nginx saw appended, or that address alone. An entry a client forged is left of it, and the binary never reads past the address nginx saw.
@@ -235,12 +241,13 @@ The rate limits count by the client's address. That is the socket's peer, unless
 
 List only proxies that append the address they saw to `X-Forwarded-For`, since a listed proxy that passes on the header as its client sent it lets that client choose its own address. A block wider than /8 for IPv4 or /7 for IPv6, such as `0.0.0.0/0` or `::/0`, is refused for that reason. That is a sanity floor, not a rule for what to list: list your proxies' own addresses, or the narrowest blocks that hold them.
 
-| Setup                                                    | `NEURON_TRUSTED_PROXIES`                                     |
-| -------------------------------------------------------- | ------------------------------------------------------------ |
-| A proxy on the same host, the binary under systemd       | `127.0.0.1, ::1`                                             |
-| A proxy on the host, the binary in a container           | The Docker network's gateway (step 6)                        |
-| The same, with host networking                           | `127.0.0.1, ::1`                                             |
-| Any of these, behind a CDN or load balancer that appends | The above, and the CDN's or load balancer's published ranges |
+| Setup                                                                         | `NEURON_TRUSTED_PROXIES`                                                                                         |
+| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| A proxy on the same host, the binary under systemd                            | `127.0.0.1, ::1`                                                                                                 |
+| A proxy on the host, the binary in a container, its port on `127.0.0.1` alone | The Docker network's gateway (step 6)                                                                            |
+| A proxy on the host, the binary in a container with host networking           | `127.0.0.1, ::1`                                                                                                 |
+| A proxy in another container, on a user-defined network with the binary       | The proxy container's address, fixed with `--ip`, or a subnet that holds proxies alone; not the gateway (step 6) |
+| Any of these, behind a CDN or load balancer that appends                      | The above, and the CDN's or load balancer's published ranges                                                     |
 
 With none listed, every client of a proxy on the same host shares the proxy's allowance, and the binary warns once, by the variable's name, when a request comes from loopback.
 
