@@ -24,8 +24,9 @@ sed "s|^$execstart\$|ExecStart=$node /opt/neuron/neuron.mjs|" "$unit" > "$copy"
 
 sudo install -D -m 0644 targets/node/dist/neuron.mjs /opt/neuron/neuron.mjs
 sudo install -d -m 0755 /etc/neuron
-printf "NEURON_FLEETS='{\"fleets\":[{\"id\":\"%s\"}]}'\nNEURON_TRUSTED_PROXIES='127.0.0.1, ::1'\n" \
-  "$fleet" | sudo tee /etc/neuron/neuron.env >/dev/null
+# Unquoted, as the guide writes it, so that one file serves systemd and docker --env-file alike.
+printf 'NEURON_FLEETS={"fleets":[{"id":"%s"}]}\nNEURON_TRUSTED_PROXIES=127.0.0.1, ::1\n' "$fleet" |
+  sudo tee /etc/neuron/neuron.env >/dev/null
 sudo chmod 0600 /etc/neuron/neuron.env
 
 systemd-analyze verify "$copy"

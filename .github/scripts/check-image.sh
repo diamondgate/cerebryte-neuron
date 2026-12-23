@@ -35,10 +35,11 @@ retrying docker build -f targets/node/Dockerfile -t "$image" .
 # A proxy on the host reaches the container through Docker, so the peer the binary sees is the
 # bridge network's gateway, which the guide says to list.
 gateway=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
+# The settings as the guide writes them, unquoted, for systemd and docker --env-file alike.
+env="$RUNNER_TEMP/neuron.env"
+printf 'NEURON_FLEETS={"fleets":[{"id":"%s"}]}\nNEURON_TRUSTED_PROXIES=%s\n' "$fleet" "$gateway" > "$env"
 docker run -d --name "$name" --read-only --cap-drop ALL --security-opt no-new-privileges \
-  --health-interval 2s -p "127.0.0.1:$port:8080" \
-  -e NEURON_FLEETS="{\"fleets\":[{\"id\":\"$fleet\"}]}" \
-  -e NEURON_TRUSTED_PROXIES="$gateway" \
+  --memory 768m --health-interval 2s -p "127.0.0.1:$port:8080" --env-file "$env" \
   "$image" >/dev/null
 
 health=starting
