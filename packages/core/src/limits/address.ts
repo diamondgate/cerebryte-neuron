@@ -1,6 +1,6 @@
 // The key a client's address is limited by. Where the address comes from is the target's: the
-// Cloudflare Worker reads the address Cloudflare saw, and the generic binary will take its
-// socket's. The key goes to the address limits and nowhere else: never to a metric, a log or an
+// Cloudflare Worker reads the address Cloudflare saw, and the generic binary its socket's, or the
+// one its trusted proxies forwarded (trusted-proxies.ts). The key goes to the address limits and nowhere else: never to a metric, a log or an
 // answer.
 
 /** The longest an address is as text: an IPv6 address ending in an IPv4 one. */
@@ -30,7 +30,7 @@ export function clientAddressKey(address: unknown): string | undefined {
 }
 
 /** An IPv4 address's four octets, each 1 to 3 decimal digits. */
-function ipv4(text: string): number[] | undefined {
+export function ipv4(text: string): number[] | undefined {
   const parts = text.split('.');
   if (parts.length !== 4) return undefined;
   const octets = parts.map((part) => (/^[0-9]{1,3}$/.test(part) ? Number(part) : NaN));
@@ -38,7 +38,7 @@ function ipv4(text: string): number[] | undefined {
 }
 
 /** An IPv6 address's eight groups (RFC 4291, section 2.2), an IPv4 ending taken as the last two. */
-function ipv6(text: string): number[] | undefined {
+export function ipv6(text: string): number[] | undefined {
   let head = text;
   let tail: number[] = [];
   if (text.includes('.')) {

@@ -13,6 +13,13 @@ export type { RateLimiter, RateLimits } from './limits/limiter.js';
 export { tokenBucket } from './limits/token-bucket.js';
 export type { TokenBucketOptions } from './limits/token-bucket.js';
 export {
+  canonicalAddress,
+  forwardedClientAddress,
+  isLoopbackAddress,
+  parseTrustedProxies,
+} from './limits/trusted-proxies.js';
+export type { TrustedProxies } from './limits/trusted-proxies.js';
+export {
   edgeBodyBytesTotal,
   edgeConfigErrorsTotal,
   edgeInternalErrorsTotal,
