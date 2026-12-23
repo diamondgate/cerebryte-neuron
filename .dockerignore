@@ -1,8 +1,10 @@
 # The build context of targets/node/Dockerfile: only what the binary's build needs, listed, so
 # that nothing else in a checkout, a local secret above all, ever reaches a build.
 *
+!LICENSE
 !package.json
 !package-lock.json
+# Settings alone: never a registry token, which belongs in a build secret (see the Dockerfile).
 !.npmrc
 !tsconfig.base.json
 !packages

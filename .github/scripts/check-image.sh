@@ -31,15 +31,18 @@ fail() {
 
 retrying docker pull node:24-slim
 retrying docker build -f targets/node/Dockerfile -t "$image" .
+docker run --rm --entrypoint ls "$image" /app/LICENSE /app/neuron.mjs >/dev/null ||
+  fail 'the image lacks /app/LICENSE or /app/neuron.mjs'
 
 # A proxy on the host reaches the container through Docker, so the peer the binary sees is the
-# bridge network's gateway, which the guide says to list.
+# bridge network's gateway, which the guide says to list, and so only while the port is published
+# on 127.0.0.1 alone, as here.
 gateway=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
 # The settings as the guide writes them, unquoted, for systemd and docker --env-file alike.
 env="$RUNNER_TEMP/neuron.env"
 printf 'NEURON_FLEETS={"fleets":[{"id":"%s"}]}\nNEURON_TRUSTED_PROXIES=%s\n' "$fleet" "$gateway" > "$env"
 docker run -d --name "$name" --read-only --cap-drop ALL --security-opt no-new-privileges \
-  --memory 768m --health-interval 2s -p "127.0.0.1:$port:8080" --env-file "$env" \
+  --memory 768m --memory-swap 768m --health-interval 2s -p "127.0.0.1:$port:8080" --env-file "$env" \
   "$image" >/dev/null
 
 health=starting

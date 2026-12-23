@@ -9,13 +9,18 @@
 FROM node:24-slim AS build
 WORKDIR /src
 COPY . .
-# The binary's workspace alone: no Worker tooling, and the lockfile as it is.
+# The binary's workspace alone: no Worker tooling, and the lockfile as it is. The project's .npmrc
+# holds settings alone: never put a registry token in it, or in any file the build copies, since
+# an image keeps every layer. Should a registry need one, pass it as a build secret instead, as in
+#   RUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci ...
+# with `docker build --secret id=npmrc,src=$HOME/.npmrc`.
 RUN npm ci --workspace @cerebryte-neuron/target-node \
  && npm run bundle --workspace @cerebryte-neuron/target-node
 
 FROM node:24-slim
 WORKDIR /app
 COPY --from=build /src/targets/node/dist/neuron.mjs /app/neuron.mjs
+COPY LICENSE /app/LICENSE
 # The image's own unprivileged user; the binary writes nothing to disk.
 USER node
 # Every interface of the container, IPv4: Docker publishes the port. NEURON_FLEETS has no default.
