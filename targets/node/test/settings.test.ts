@@ -48,19 +48,31 @@ describe('readSettings', () => {
   it.each([
     ['1', 1],
     ['512', 512],
-    ['65535', 65535],
+    ['16384', 16384],
   ])('holds the public listener to NEURON_MAX_CONNECTIONS %s', (text, connections) => {
     expect(read({ NEURON_MAX_CONNECTIONS: text }).maxConnections).toBe(connections);
   });
 
-  it.each(['0', '65536', '100000', '-1', '+5', '05', '1.5', '1e3', '0x10', ' 5', '5 ', MARKER])(
-    'refuses NEURON_MAX_CONNECTIONS %o, never quoting it',
-    (text) => {
-      expect(refusal({ NEURON_MAX_CONNECTIONS: text })).toBe(
-        'NEURON_MAX_CONNECTIONS is not an integer from 1 to 65535',
-      );
-    },
-  );
+  it.each([
+    '0',
+    '16385',
+    '65535',
+    '65536',
+    '100000',
+    '-1',
+    '+5',
+    '05',
+    '1.5',
+    '1e3',
+    '0x10',
+    ' 5',
+    '5 ',
+    MARKER,
+  ])('refuses NEURON_MAX_CONNECTIONS %o, never quoting it', (text) => {
+    expect(refusal({ NEURON_MAX_CONNECTIONS: text })).toBe(
+      'NEURON_MAX_CONNECTIONS is not an integer from 1 to 16384',
+    );
+  });
 
   it.each([
     ['0.0.0.0:8080', { host: '0.0.0.0', port: 8080 }],

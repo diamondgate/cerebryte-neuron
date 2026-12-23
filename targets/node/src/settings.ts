@@ -10,7 +10,7 @@
 //   NEURON_TRUSTED_PROXIES   the proxies trusted to forward the client's address, as addresses
 //                            and CIDR blocks separated by commas; none when unset
 //   NEURON_MAX_CONNECTIONS   the most connections the public listener holds at once, an integer
-//                            from 1 to 65535; 1024 when unset
+//                            from 1 to 16384; 1024 when unset
 //
 // A setting that is empty is taken as unset. An invalid one is refused by name, never quoting its
 // value, so that the binary does not start (fail closed).
@@ -44,6 +44,7 @@ export interface Settings {
 const DEFAULT_LISTEN = '127.0.0.1:8080';
 const DEFAULT_OPERATOR_LISTEN = '127.0.0.1:9090';
 const DEFAULT_MAX_CONNECTIONS = '1024';
+const MAXIMUM_MAX_CONNECTIONS = 16_384;
 
 /** The settings `env` gives; throws ConfigError, naming the setting, for one that is invalid. */
 export function readSettings(env: Readonly<Record<string, string | undefined>>): Settings {
@@ -66,8 +67,9 @@ export function readSettings(env: Readonly<Record<string, string | undefined>>):
   );
   const connections = setting('NEURON_MAX_CONNECTIONS') ?? DEFAULT_MAX_CONNECTIONS;
   const maxConnections = Number(connections);
-  if (!/^[1-9][0-9]{0,4}$/.test(connections) || maxConnections > 65_535) {
-    throw new ConfigError('NEURON_MAX_CONNECTIONS is not an integer from 1 to 65535');
+  // Each connection costs memory past the body budget (http.ts), so the cap is bounded too.
+  if (!/^[1-9][0-9]{0,4}$/.test(connections) || maxConnections > MAXIMUM_MAX_CONNECTIONS) {
+    throw new ConfigError('NEURON_MAX_CONNECTIONS is not an integer from 1 to 16384');
   }
   return { config, listen, operatorListen, trustedProxies, maxConnections };
 }

@@ -177,7 +177,7 @@ describe('an invalid setting', () => {
     [
       'NEURON_MAX_CONNECTIONS not an integer in range',
       { NEURON_MAX_CONNECTIONS: `${MARKER}` },
-      'NEURON_MAX_CONNECTIONS is not an integer from 1 to 65535',
+      'NEURON_MAX_CONNECTIONS is not an integer from 1 to 16384',
     ],
   ])('stops the binary, %s, exiting 1 and quoting nothing', async (_, settings, message) => {
     const binary = run({ ...SETTINGS, ...settings });
