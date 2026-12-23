@@ -53,9 +53,10 @@ SystemCallErrorNumber=EPERM
 # Memory, at the default NEURON_MAX_CONNECTIONS=1024: the 128 MiB of request bodies cost up to
 # about twice that in the edge's buffers (256 MiB, briefly more as a buffer grows), each connection
 # about 192 KiB more (192 MiB at 1024), and Node itself some 80 MiB: about 530 MiB at the worst,
-# so 768 MiB leaves room. Past it the kernel kills the process, and Restart= starts it again.
-# Raise it by about 192 MiB for each 1024 connections more.
+# so 768 MiB leaves room. With no swap to spill into, past it the kernel kills the process, and
+# Restart= starts it again. Raise it by about 192 MiB for each 1024 connections more.
 MemoryMax=768M
+MemorySwapMax=0
 # Open files: one per connection, past NEURON_MAX_CONNECTIONS while one past the cap is accepted
 # and closed, plus the listeners and Node's own. Keep it well above NEURON_MAX_CONNECTIONS.
 LimitNOFILE=4096
