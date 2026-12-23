@@ -14,15 +14,57 @@ afterEach(async () => {
   }
 });
 
-/** `edge`, served on loopback, with the errors counted. */
+/** `edge`, served on loopback, with the errors counted, and the requests and body bytes held. */
 async function serve(edge: Edge) {
   const server = createServer();
   const counted: string[] = [];
-  serveEdge(server, edge, { count: (error) => counted.push(error), closing: () => false });
+  let held = 0;
+  let most = 0;
+  let requests = 0;
+  server.on('request', () => requests++);
+  serveEdge(server, edge, {
+    count: (error) => counted.push(error),
+    closing: () => false,
+    held: (bytes) => {
+      held = bytes;
+      most = Math.max(most, bytes);
+    },
+  });
   servers.push(server);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as { port: number };
-  return { server, port, counted };
+  return {
+    server,
+    port,
+    counted,
+    held: () => held,
+    mostHeld: () => most,
+    requests: () => requests,
+  };
+}
+
+/** An edge that reads each body whole and answers its length, or, for /early, answers unread. */
+const reading: Edge = async (request) => {
+  if (new URL(request.url).pathname === '/early') return new Response('early', { status: 413 });
+  try {
+    return new Response(String((await request.arrayBuffer()).byteLength));
+  } catch {
+    return new Response('unread', { status: 400 });
+  }
+};
+
+/** A request for `path` with a body of `length` bytes, its head and body as one buffer. */
+const post = (path: string, length: number, body = length) =>
+  Buffer.concat([
+    Buffer.from(`POST ${path} HTTP/1.1\r\nhost: a\r\ncontent-length: ${length}\r\n\r\n`),
+    Buffer.alloc(body),
+  ]);
+
+/** Until `check` holds, or `ms` have passed. */
+async function until(check: () => boolean, ms = 2_000): Promise<void> {
+  for (const started = performance.now(); !check(); await wait(5)) {
+    if (performance.now() - started > ms) throw new Error('it never held');
+  }
 }
 
 /** A socket to `port`, everything it receives, and once it closes. */
@@ -102,24 +144,116 @@ describe('a body read whole by the parser', () => {
     let incoming: IncomingMessage | undefined;
     server.on('request', (message: IncomingMessage) => (incoming = message));
     const connection = raw(port);
-    // Past what waits for the edge, so that the stream stops taking it and its end waits too; in
-    // reads of 64 KiB the parser still has it all before it stops reading.
-    const length = 150_000;
+    // As much as waits for the edge: the stream stops taking the body, whatever the reads were.
+    const filling = 64 << 10;
+    // Less than the request's own buffer takes before Node stops reading: the parser reads it
+    // whole, and its end waits behind it.
+    const tail = 1_000;
     connection.socket.write(
-      Buffer.concat([
-        Buffer.from(`POST /x HTTP/1.1\r\nhost: a\r\ncontent-length: ${length}\r\n\r\n`),
-        Buffer.alloc(length),
-      ]),
+      `POST /x HTTP/1.1\r\nhost: a\r\ncontent-length: ${filling + tail}\r\n\r\n`,
     );
-    const waiting = () => incoming?.complete === true && !incoming.readableEnded;
-    for (let tries = 0; tries < 100 && !waiting(); tries++) await wait(10);
-    expect(waiting()).toBe(true);
+    connection.socket.write(Buffer.alloc(filling));
+    await until(() => incoming?.isPaused() === true);
+    connection.socket.write(Buffer.alloc(tail));
+    await until(() => incoming?.complete === true);
+    expect(incoming?.readableEnded).toBe(false);
     const gone = new Promise((resolve) => incoming?.once('close', resolve));
     incoming?.socket.destroy();
     await gone;
     go();
     const result = await Promise.race([outcome, wait(2_000).then(() => 'pending')]);
     expect(result).toBe('failed');
+  });
+});
+
+describe('the body bytes held', () => {
+  const MiB = 1 << 20;
+
+  it('are only those sent: senders that send nothing hold none, and others are read', async () => {
+    const { port, held, requests, counted } = await serve(reading);
+    const silent = [
+      ...Array.from({ length: 51 }, () => 'transfer-encoding: chunked'),
+      `content-length: ${MiB}`,
+      `content-length: ${5 * MiB}`,
+    ].map((framing) => {
+      const connection = raw(port);
+      connection.socket.write(`POST /x HTTP/1.1\r\nhost: a\r\n${framing}\r\n\r\n`);
+      return connection;
+    });
+    await until(() => requests() === silent.length);
+    expect(held()).toBe(0);
+    const sent = raw(port);
+    sent.socket.write(post('/x', 16 << 10));
+    await until(() => sent.received().endsWith('\r\n\r\n16384'));
+    expect(counted).toStrictEqual([]);
+    expect(held()).toBe(0);
+    for (const connection of [...silent, sent]) connection.socket.destroy();
+  });
+
+  it('are held to 256 MiB, but for a chunk a body and the body held longest, with no deadlock', async () => {
+    const { port, held, mostHeld, counted } = await serve(reading);
+    const length = 4 * MiB;
+    const first = length - 256 * 1024;
+    const bodies = 70;
+    const request = post('/x', length);
+    const connections = Array.from({ length: bodies }, () => raw(port));
+    // Part of every body, more than the budget in all: each body holds bytes, and waits for more.
+    for (const { socket } of connections)
+      socket.write(request.subarray(0, request.length - 256 * 1024));
+    await until(() => held() >= 256 * MiB, 30_000);
+    expect(bodies * first).toBeGreaterThan(256 * MiB);
+    // The rest: each body is read in the end, as the one held longest never waits.
+    for (const { socket } of connections)
+      socket.write(request.subarray(request.length - 256 * 1024));
+    const answers = await Promise.all(
+      connections.map(async (connection) => {
+        await until(() => connection.received().endsWith(`\r\n\r\n${length}`), 30_000);
+        connection.socket.destroy();
+        return connection.received().split('\r\n')[0];
+      }),
+    );
+    expect(answers).toStrictEqual(answers.map(() => 'HTTP/1.1 200 OK'));
+    expect(mostHeld()).toBeLessThanOrEqual(256 * MiB + length + bodies * (64 << 10));
+    // Each body made to wait is counted once.
+    const waited = counted.filter((error) => error === 'body_budget').length;
+    expect(waited).toBeGreaterThan(0);
+    expect(waited).toBeLessThanOrEqual(bodies);
+    expect(counted.filter((error) => error !== 'body_budget')).toStrictEqual([]);
+    await until(() => held() === 0);
+  }, 60_000);
+
+  it.each([
+    ['reset part way', (socket: Socket) => socket.resetAndDestroy()],
+    ['ended part way', (socket: Socket) => socket.end()],
+    ['closed part way', (socket: Socket) => socket.destroy()],
+  ])('return to none once a body is %s', async (_, stop) => {
+    const { port, held, requests } = await serve(reading);
+    const connection = raw(port);
+    connection.socket.write(post('/x', MiB, 256 << 10));
+    await until(() => requests() === 1 && held() > 0);
+    stop(connection.socket);
+    await until(() => held() === 0);
+  });
+
+  it('return to none once the edge answers a body unread, or pipelined, or refused after', async () => {
+    const { port, held, requests } = await serve(reading);
+    const early = raw(port);
+    early.socket.write(post('/early', MiB, 256 << 10));
+    await until(() => early.received().endsWith('early'));
+    const pipelined = raw(port);
+    pipelined.socket.write(
+      Buffer.concat([post('/x', 1000), post('/x', 2000), Buffer.from('BOGUS\r\n\r\n')]),
+    );
+    await pipelined.closed;
+    expect(pipelined.received()).toMatch(/\r\n\r\n1000HTTP\/1\.1 200 OK\r\n[^]*\r\n\r\n2000HTTP/);
+    const badChunk = raw(port);
+    badChunk.socket.write(
+      'POST /x HTTP/1.1\r\nhost: a\r\ntransfer-encoding: chunked\r\n\r\n10\r\n0123456789abcdef\r\nzz\r\n',
+    );
+    await badChunk.closed;
+    expect(requests()).toBe(4);
+    await until(() => held() === 0);
+    early.socket.destroy();
   });
 });
 

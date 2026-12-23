@@ -35,6 +35,7 @@ export {
   edgeRejectsTotal,
   edgeRequestSeconds,
   edgeRequestsTotal,
+  httpBodyBytesHeld,
   httpErrorsTotal,
   neuronCatalogue,
 } from './metrics/catalogue.js';
@@ -71,7 +72,6 @@ export {
   sessionIdText,
 } from './protocol/session-frame.js';
 export type { SessionFrame, SessionFrameType } from './protocol/session-frame.js';
-export { RETRY_AFTER_SECONDS } from './problem.js';
 export { SignedObjectVerifier, SignerDirectory } from './protocol/signed-object-verifier.js';
 export type {
   CheckedObject,

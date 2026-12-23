@@ -62,6 +62,7 @@ describe('the catalogue', () => {
       ['neuron_edge_limit_errors_total', 'counter', ['operation']],
       ['neuron_edge_config_errors_total', 'counter', ['setting']],
       ['neuron_http_errors_total', 'counter', ['error']],
+      ['neuron_http_body_bytes_held', 'gauge', []],
     ]);
   });
 

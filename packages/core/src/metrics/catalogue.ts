@@ -132,7 +132,8 @@ export const edgeConfigErrorsTotal = defineFamily(
  * Why a target's HTTP server refused a connection's request, or closed it, before the edge could
  * answer: a Content-Length it cannot frame a body by, a request that ended part way, one too slow
  * to arrive, headers too large, a connection reset, a connection past the server's cap, a body
- * past what the server holds of all bodies at once, or anything else it could not parse. Only a
+ * made to wait for room in what the server holds of all bodies at once, or anything else it could
+ * not parse. Only a
  * target that parses HTTP itself, as the generic binary does, records it.
  */
 export const httpErrors = [
@@ -150,8 +151,19 @@ export type HttpError = (typeof httpErrors)[number];
 export const httpErrorsTotal = defineFamily(
   'http_errors_total',
   'counter',
-  'Requests the HTTP server refused or cut short before the edge answered them, by error.',
+  'Requests the HTTP server refused, cut short or made to wait before the edge answered them, by error.',
   { labels: { error: httpErrors } },
+);
+
+/**
+ * The body bytes a target's HTTP server holds for the edge at the moment, against its budget for
+ * them all; only a target that parses HTTP itself records it.
+ */
+export const httpBodyBytesHeld = defineFamily(
+  'http_body_bytes_held',
+  'gauge',
+  'Body bytes the HTTP server holds for requests the edge is reading or has yet to answer.',
+  { unit: 'bytes' },
 );
 
 /**
@@ -185,4 +197,5 @@ export const neuronCatalogue = [
   edgeLimitErrorsTotal,
   edgeConfigErrorsTotal,
   httpErrorsTotal,
+  httpBodyBytesHeld,
 ] as const;

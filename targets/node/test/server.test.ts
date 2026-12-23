@@ -1,6 +1,6 @@
 // The binary's listeners, in process, as startNeuron starts them, over real sockets: the client's
 // address the limits see, what Node's parser refuses and how, bodies cut short, reset or left
-// unread, the caps on connections and on the bodies held, shutting down, and the operator
+// unread, the cap on connections and the gauge of body bytes held, shutting down, and the operator
 // listener. The edge's contract is the conformance suite's (conformance.test.ts); how the bridge
 // orders and drops what it reads is http.test.ts's.
 import {
@@ -373,7 +373,11 @@ describe('the connections held', () => {
   it('are no more than the cap: one past it is closed as it is accepted, and counted', async () => {
     const neuron = await start({ maxConnections: 2 });
     const held = [raw(neuron.address.port), raw(neuron.address.port)];
-    await settled();
+    // Each is accepted once it is answered, and stays open after.
+    for (const connection of held) {
+      connection.socket.write('GET /health HTTP/1.1\r\nhost: a\r\n\r\n');
+      await connection.waitFor(/\{"status":"ok"\}/);
+    }
     const past = raw(neuron.address.port);
     await past.closed;
     expect(past.received()).toBe('');
@@ -384,60 +388,17 @@ describe('the connections held', () => {
   });
 });
 
-describe('the bodies held', () => {
-  /** A frame's length the edge takes: as many as fit in 256 MiB leave room for a hello. */
-  const length = (4 << 20) - 1024;
-  /** A frame of `length`, declared, whose body is yet to arrive. */
-  const stalled = (neuron: Neuron) => {
+describe('the body bytes held', () => {
+  it('are served as a gauge, none once the bodies are answered', async () => {
+    const neuron = await start();
     const connection = raw(neuron.address.port);
-    connection.socket.write(
-      `POST ${frames} HTTP/1.1\r\nhost: a\r\ncontent-type: ${SESSION_FRAME}\r\ncontent-length: ${length}\r\n\r\n`,
+    connection.socket.write(hello());
+    await connection.waitFor(/fleet_link_down/);
+    const res = await send(neuron.operatorAddress.port, new Request('http://127.0.0.1/metrics'));
+    expect(await res.text()).toContain(
+      '# TYPE neuron_http_body_bytes_held gauge\nneuron_http_body_bytes_held 0\n',
     );
-    return connection;
-  };
-  /** As many such frames as the 256 MiB the bodies are held to take. */
-  const fitting = Math.floor((256 << 20) / length);
-
-  it('are held to 256 MiB in all: a body past it is answered 503, closing, and counted', async () => {
-    const neuron = await start();
-    const held = Array.from({ length: fitting }, () => stalled(neuron));
-    await settled();
-    expect(held.map((connection) => connection.received())).toStrictEqual(held.map(() => ''));
-
-    // Answered at once; its connection closes once the rest of its body is read and dropped.
-    const past = stalled(neuron);
-    await past.waitFor(/\r\n\r\n/);
-    expect(past.received()).toMatch(/^HTTP\/1\.1 503 Service Unavailable\r\n/);
-    expect(past.received()).toMatch(/\r\nretry-after: 5\r\n/);
-    expect(past.received()).toMatch(/\r\nconnection: close\r\n/);
-    expect(past.received()).toMatch(/\r\ncontent-length: 0\r\n/);
-    expect(past.received().endsWith('\r\n\r\n')).toBe(true);
-    expect(await sample(neuron, 'neuron_http_errors_total{error="body_budget"}')).toBe(1);
-
-    // A body that fits in what is left is read as ever.
-    const small = raw(neuron.address.port);
-    small.socket.write(hello());
-    await small.waitFor(/fleet_link_down/);
-
-    // A body's share returns once its connection is gone.
-    held[0]?.socket.destroy();
-    await held[0]?.closed;
-    await settled();
-    const next = stalled(neuron);
-    next.socket.write(Buffer.alloc(length));
-    await next.waitFor(/malformed_frame/);
-    for (const connection of [...held, small, next]) connection.socket.destroy();
-  });
-
-  it('take back the share of a body once the edge has answered it', async () => {
-    const neuron = await start();
-    for (let round = 0; round < fitting + 2; round++) {
-      const connection = stalled(neuron);
-      connection.socket.write(Buffer.alloc(length));
-      await connection.waitFor(/malformed_frame/);
-      connection.socket.destroy();
-    }
-    expect(await sample(neuron, 'neuron_http_errors_total{error="body_budget"}')).toBe(0);
+    connection.socket.destroy();
   });
 });
 

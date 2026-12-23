@@ -25,6 +25,7 @@ import {
   createApp,
   forwardedClientAddress,
   type HttpError,
+  httpBodyBytesHeld,
   httpErrorsTotal,
   isLoopbackAddress,
   type MetricRegistry,
@@ -101,6 +102,7 @@ export async function startNeuron(options: NeuronOptions): Promise<Neuron> {
   const served = serveEdge(edge, (request, env) => app.fetch(request, env), {
     count,
     closing: () => closing,
+    held: (bytes) => metrics.set(httpBodyBytesHeld, bytes, {}),
   });
   const bound = {
     limits: { address: 'bound', addressSignIn: 'bound', fleetSignIn: 'bound' },

@@ -33,23 +33,24 @@
 // for the address limits to key: a connection whose peer is not an address, as when it was reset
 // before it was accepted, is closed unanswered, and never reaches the edge without one.
 //
-// The bodies being read are held to BODY_BUDGET bytes in all. Each request with a body reserves,
-// before the edge sees it, its declared length, or, undeclared, more than the edge reads of any,
-// and returns it once the edge has answered. A request that would take the bodies past the budget
-// is answered 503 with Retry-After and no body, closing its connection once the rest of its body
-// is dropped, and counted as body_budget: no reason of the edge's says the server is busy.
+// The body bytes taken in for the edge are held to BODY_BUDGET in all. Each request's body is
+// charged its bytes as they arrive, never the length it declares, so a sender that sends nothing
+// costs nothing, and its charge returns once the edge has answered it. Past the budget, a body
+// waits, its connection no longer read, until the budget has room (backpressure), each such body
+// counted once as body_budget; requestTimeout bounds the wait, as it bounds any request. The body
+// charged first among those holding bytes never waits, so that some body always completes and
+// frees its bytes: the bodies cannot all wait on each other. The bodies so hold at most the budget,
+// one chunk more for each body being read, and the one that never waits, which the edge's own
+// bound on a body holds to a frame. Bytes Node has read for a connection no longer read, at most
+// one read and its stream's high water mark, are not charged. The bytes held are told as they
+// change, for the gauge http_body_bytes_held.
 //
 // Transfer-Encoding is Node's to parse, and the proxy's in front too: the proxy must send the
 // binary one framing of each body it forwards, normalizing Transfer-Encoding, so that the two
 // never read one request two ways. A guide to running the binary behind a proxy must say so.
 import { STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
-import {
-  errorName,
-  type HttpError,
-  isPeerAddress,
-  RETRY_AFTER_SECONDS,
-} from '@cerebryte-neuron/core';
+import { errorName, type HttpError, isPeerAddress } from '@cerebryte-neuron/core';
 
 /** What the edge is given beside each request. */
 export interface SocketEnv {
@@ -66,6 +67,8 @@ export interface EdgeServing {
   readonly count: (error: HttpError) => void;
   /** Whether the server is shutting down, so that each answer closes its connection. */
   readonly closing: () => boolean;
+  /** Tells the body bytes held against the budget, each time they change. */
+  readonly held: (bytes: number) => void;
 }
 
 /** What serveEdge gives back. */
@@ -81,18 +84,16 @@ const ORIGIN = 'http://neuron.invalid';
 const BODY_HIGH_WATER_MARK = 64 << 10;
 
 /**
- * The most body bytes the requests being read may hold at once: 256 MiB, some 60 frames of the
- * largest size. The edge's buffer for a body holds at most twice what has arrived, and three times
- * while it grows, besides what waits for it here; measured, a frame read costs about one and a half
- * times its bytes. So the bodies cost about 400 MB at most, and briefly more.
+ * The most body bytes the requests being read hold at once, but for what the budget's comment
+ * allows past it: 256 MiB, some 60 frames of the largest size. The edge's buffer for a body holds
+ * at most twice what has arrived, and three times while it grows, so the bodies cost at most about
+ * twice the budget, and briefly more; measured, 200 frames stalled near their end cost about
+ * 525 MB, the bytes Node holds for each connection included.
  */
 const BODY_BUDGET = 256 << 20;
 
-/**
- * More than the edge reads of any body, which an undeclared length reserves: 5 MiB, past a frame
- * of the largest size, 4 MiB and its framing, and a chunk past that.
- */
-const MAXIMUM_HELD = 5 << 20;
+/** As much as a socket reads at once: the room a body is let on for when the budget frees. */
+const CHUNK = 64 << 10;
 
 /** The most body bytes dropped after an answer: more than any body the edge takes. */
 const DRAIN_LIMIT = 8 << 20;
@@ -133,10 +134,13 @@ interface Answer {
 }
 
 /** Serves `edge` on `server`. */
-export function serveEdge(server: Server, edge: Edge, { count, closing }: EdgeServing): ServedEdge {
+export function serveEdge(
+  server: Server,
+  edge: Edge,
+  { count, closing, held }: EdgeServing,
+): ServedEdge {
   const connections = new Map<Socket, Connection>();
-  /** The body bytes reserved by the requests being read. */
-  let held = 0;
+  const budget = bodyBudget(() => count('body_budget'), held);
 
   server.on('connection', (socket: Socket) => {
     connections.set(socket, { peer: socket.remoteAddress, unfinished: 0, draining: false });
@@ -205,18 +209,7 @@ export function serveEdge(server: Server, edge: Edge, { count, closing }: EdgeSe
       return;
     }
     const method = incoming.method ?? 'GET';
-    const bodiless = method === 'GET' || method === 'HEAD';
-    const reserved = bodiless ? 0 : reservation(incoming);
-    if (held + reserved > BODY_BUDGET) {
-      count('body_budget');
-      const headers = new Headers({ 'retry-after': String(RETRY_AFTER_SECONDS) });
-      write(incoming, res, { status: 503, headers, close: true, failed: false }, undefined);
-      return;
-    }
-    // Held until the edge has answered: by then it has read all of the body it reads, and what it
-    // read is gone with its answer.
-    held += reserved;
-    const body = bodiless ? undefined : bodyOf(incoming);
+    const body = method === 'GET' || method === 'HEAD' ? undefined : bodyOf(incoming, budget);
     let failed = false;
     const exchange: Exchange = {
       incoming,
@@ -249,9 +242,13 @@ export function serveEdge(server: Server, edge: Edge, { count, closing }: EdgeSe
       count('other');
       result = { status: 400, close: true };
     }
-    held -= reserved;
+    // The edge has read all it reads of the body, and what it read is gone with its answer.
+    if (body) {
+      body.stop();
+      budget.release(body);
+    }
     if (connection.exchange === exchange) delete connection.exchange;
-    write(incoming, res, { ...result, close: result.close || failed, failed }, body);
+    write(incoming, res, { ...result, close: result.close || failed, failed });
   }
 
   /**
@@ -262,7 +259,6 @@ export function serveEdge(server: Server, edge: Edge, { count, closing }: EdgeSe
     incoming: IncomingMessage,
     res: ServerResponse,
     { status, headers, payload, close, failed }: Answer,
-    body: Body | undefined,
   ): void {
     const socket = incoming.socket;
     const connection = connections.get(socket);
@@ -275,7 +271,6 @@ export function serveEdge(server: Server, edge: Edge, { count, closing }: EdgeSe
       res.end(payload);
       return;
     }
-    body?.release();
     if (payload) res.write(payload);
     else res.flushHeaders();
     drain(incoming, socket, connection, () => res.end());
@@ -322,15 +317,65 @@ function refuse(socket: Socket, bytes: string): void {
 }
 
 /**
- * The body bytes `incoming` reserves: its declared length, at most MAXIMUM_HELD, which is all an
- * undeclared body reserves; none when it has no body.
+ * The body bytes taken in for the edge, against BODY_BUDGET: each body is charged as its bytes
+ * arrive, and released once the edge has answered it.
  */
-function reservation(incoming: IncomingMessage): number {
-  const declared = incoming.headers['content-length'];
-  if (declared !== undefined && /^[0-9]+$/.test(declared)) {
-    return Math.min(Number(declared), MAXIMUM_HELD);
-  }
-  return incoming.headers['transfer-encoding'] === undefined ? 0 : MAXIMUM_HELD;
+interface BodyBudget {
+  /** Charges `body` `bytes` more. */
+  charge(body: Body, bytes: number): void;
+  /** Whether `body` may take more: the budget has room, or it holds bytes longest of all. */
+  admits(body: Body): boolean;
+  /** Calls `wake` once `body` may take more, counting the body the first time it waits. */
+  wait(body: Body, wake: () => void): void;
+  /** Returns all `body` was charged, and wakes the bodies that then may take more. */
+  release(body: Body): void;
+}
+
+/**
+ * A budget of BODY_BUDGET bytes, calling `waited` for each body the first time it waits, and
+ * `told` with the bytes held each time they change.
+ */
+function bodyBudget(waited: () => void, told: (bytes: number) => void): BodyBudget {
+  let held = 0;
+  /** The bodies charged, by what they hold, in the order they were first charged. */
+  const holders = new Map<Body, number>();
+  /** The bodies waiting, in the order they began to. */
+  const waiting = new Map<Body, () => void>();
+  const counted = new WeakSet<Body>();
+  const oldest = (body: Body) => holders.keys().next().value === body;
+  return {
+    charge(body, bytes) {
+      holders.set(body, (holders.get(body) ?? 0) + bytes);
+      held += bytes;
+      told(held);
+    },
+    admits(body) {
+      return held < BODY_BUDGET || oldest(body);
+    },
+    wait(body, wake) {
+      waiting.set(body, wake);
+      if (counted.has(body)) return;
+      counted.add(body);
+      waited();
+    },
+    release(body) {
+      const bytes = holders.get(body);
+      waiting.delete(body);
+      if (bytes === undefined) return;
+      held -= bytes;
+      holders.delete(body);
+      told(held);
+      // One body let on for each chunk of room, and the oldest whatever the room, as those let
+      // on each take a chunk or so before they are checked again.
+      let room = BODY_BUDGET - held;
+      for (const [next, wake] of [...waiting]) {
+        if (room < CHUNK && !oldest(next)) continue;
+        room -= CHUNK;
+        waiting.delete(next);
+        wake();
+      }
+    },
+  };
 }
 
 /** A request's body as the edge reads it. */
@@ -339,20 +384,34 @@ interface Body {
   /** Errors the stream, should its end not have reached it. */
   fail(): void;
   /** Stops taking the body into the stream, for it to be drained. */
-  release(): void;
+  stop(): void;
 }
 
 /**
- * `incoming`'s body as a stream the edge reads at its own pace: no more than
- * BODY_HIGH_WATER_MARK bytes wait for it. It errors when failed, or closed, before its end reached
- * it; cancelled, it stops taking the body, as when released.
+ * `incoming`'s body as a stream the edge reads at its own pace, charged to `budget` as it
+ * arrives: no more than BODY_HIGH_WATER_MARK bytes wait for the edge, and none are taken while
+ * the budget does not admit it. It errors when failed, or closed, before its end reached it;
+ * cancelled, it stops taking the body, as when stopped.
  */
-function bodyOf(incoming: IncomingMessage): Body {
+function bodyOf(incoming: IncomingMessage, budget: BodyBudget): Body {
   let open = true;
   let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  /** Reads the connection on while the edge wants more and the budget admits it. */
+  const flow = () => {
+    if (!open) return;
+    if ((controller?.desiredSize ?? 0) <= 0) {
+      incoming.pause();
+    } else if (budget.admits(body)) {
+      incoming.resume();
+    } else {
+      incoming.pause();
+      budget.wait(body, flow);
+    }
+  };
   const onData = (chunk: Buffer) => {
     controller?.enqueue(chunk);
-    if ((controller?.desiredSize ?? 0) <= 0) incoming.pause();
+    budget.charge(body, chunk.byteLength);
+    flow();
   };
   const detach = () => {
     open = false;
@@ -382,9 +441,7 @@ function bodyOf(incoming: IncomingMessage): Body {
         incoming.on('close', cut);
         incoming.on('error', cut);
       },
-      pull() {
-        incoming.resume();
-      },
+      pull: flow,
       cancel() {
         detach();
         incoming.pause();
@@ -392,7 +449,8 @@ function bodyOf(incoming: IncomingMessage): Body {
     },
     new ByteLengthQueuingStrategy({ highWaterMark: BODY_HIGH_WATER_MARK }),
   );
-  return { stream, fail: cut, release: detach };
+  const body: Body = { stream, fail: cut, stop: detach };
+  return body;
 }
 
 /**
