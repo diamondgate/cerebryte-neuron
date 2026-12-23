@@ -43,7 +43,7 @@
 // one chunk more for each body being read, and the one that never waits, which the edge's own
 // bound on a body holds to a frame. Bytes Node has read for a connection no longer read, at most
 // one read and its stream's high water mark, are not charged. The bytes held are told as they
-// change, for the gauge http_body_bytes_held.
+// change, for the gauge http_body_held_bytes.
 //
 // Transfer-Encoding is Node's to parse, and the proxy's in front too: the proxy must send the
 // binary one framing of each body it forwards, normalizing Transfer-Encoding, so that the two

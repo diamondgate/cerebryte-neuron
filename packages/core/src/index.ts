@@ -35,7 +35,7 @@ export {
   edgeRejectsTotal,
   edgeRequestSeconds,
   edgeRequestsTotal,
-  httpBodyBytesHeld,
+  httpBodyHeldBytes,
   httpErrorsTotal,
   neuronCatalogue,
 } from './metrics/catalogue.js';

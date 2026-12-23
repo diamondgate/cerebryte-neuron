@@ -396,7 +396,7 @@ describe('the body bytes held', () => {
     await connection.waitFor(/fleet_link_down/);
     const res = await send(neuron.operatorAddress.port, new Request('http://127.0.0.1/metrics'));
     expect(await res.text()).toContain(
-      '# TYPE neuron_http_body_bytes_held gauge\nneuron_http_body_bytes_held 0\n',
+      '# TYPE neuron_http_body_held_bytes gauge\nneuron_http_body_held_bytes 0\n',
     );
     connection.socket.destroy();
   });
