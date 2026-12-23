@@ -9,6 +9,7 @@ import { createApp, type EdgeOptions } from './app.js';
 import { parseConfig } from './config.js';
 import { STARTING_MAXIMUM_KEYS, STARTING_RATE_LIMITS, type RateLimits } from './limits/limiter.js';
 import { tokenBucket } from './limits/token-bucket.js';
+import { VERSION } from './version.js';
 
 const FLEET = vector.fleet_id.toLowerCase();
 const OTHER = '0b9e8f4a-2c61-4d3e-9f70-5a1b2c3d4e5f';
@@ -49,6 +50,7 @@ describe('the edge, with the operator status on it', () => {
     fetch: edge({ token: OPERATOR_TOKEN, limits: allBound, metrics: 'unbound' }),
     fleet: FLEET,
     otherFleet: OTHER,
+    version: VERSION,
     operator: { kind: 'edge', token: OPERATOR_TOKEN },
     limits: {
       // Nothing refills, so the first request past the allowance is refused.
@@ -63,7 +65,8 @@ describe('the edge, with the operator status on it', () => {
 });
 
 // As a target that serves the status on a listener of its own builds its edge: with no operator
-// status at all, so that the edge answers its path as one it does not serve.
+// status at all, so that the edge answers its path as one it does not serve, the token the
+// listener holds included.
 describe('the edge, with the operator status apart', () => {
   const listener = createApp(config, undefined, {
     operator: { token: OPERATOR_TOKEN, limits: allBound, metrics: 'unbound' },
@@ -72,8 +75,10 @@ describe('the edge, with the operator status apart', () => {
     fetch: edge(),
     fleet: FLEET,
     otherFleet: OTHER,
+    version: VERSION,
     operator: {
       kind: 'separate',
+      token: OPERATOR_TOKEN,
       status: async () =>
         listener.request('/v1/operator/status', {
           headers: { authorization: `Bearer ${OPERATOR_TOKEN}` },

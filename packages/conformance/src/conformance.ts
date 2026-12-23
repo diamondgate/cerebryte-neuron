@@ -420,19 +420,20 @@ export function conformance(target: ConformanceTarget): void {
   });
 
   describe('the operator status', () => {
-    /** That `res` is the status, uncached, listing both the target's fleets. */
+    /** That `res` is the status, uncached, listing exactly the target's two fleets. */
     async function expectStatus(res: Response) {
       expect(res.status).toBe(200);
       expect(res.headers.get('content-type')).toMatch(/^application\/json/);
       expect(res.headers.get('cache-control')).toBe('no-store');
       const binding = expect.stringMatching(/^(bound|unbound)$/);
-      expect(await res.json()).toStrictEqual({
-        neuron: { version: expect.any(String) },
+      const status = (await res.json()) as { fleets?: unknown };
+      const fleets = Array.isArray(status.fleets)
+        ? [...(status.fleets as { id?: unknown }[])].sort(byId)
+        : status.fleets;
+      expect({ ...status, fleets }).toStrictEqual({
+        neuron: { version: target.version ?? expect.any(String) },
         engine: { commit: pin.commit },
-        fleets: expect.arrayContaining([
-          { id: FLEET, link: 'down' },
-          { id: OTHER, link: 'down' },
-        ]),
+        fleets: [FLEET, OTHER].sort().map((id) => ({ id, link: 'down' })),
         limits: { address: binding, addressSignIn: binding, fleetSignIn: binding },
         metrics: binding,
       });
@@ -450,6 +451,9 @@ export function conformance(target: ConformanceTarget): void {
           const expected = await unknownPath(method);
           expect(expected.status).toBe(404);
           for (const headers of [
+            ...(operator.token === undefined
+              ? []
+              : [{ authorization: `Bearer ${operator.token}` }]),
             {},
             { authorization: 'Bearer ' },
             { authorization: `Bearer ${'B'.repeat(48)}` },
@@ -592,6 +596,12 @@ export function conformance(target: ConformanceTarget): void {
       },
     );
   });
+}
+
+/** Orders fleets by their id, as Array.prototype.sort orders text. */
+function byId(a: { id?: unknown }, b: { id?: unknown }): number {
+  const [x, y] = [String(a.id), String(b.id)];
+  return x < y ? -1 : x > y ? 1 : 0;
 }
 
 /** `token` with every letter in the other case. */
