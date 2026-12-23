@@ -22,6 +22,8 @@ When bumping gitleaks, keep the local version and `GITLEAKS_VERSION` in `.github
 
 `packages/core` is runtime-neutral and shared by the Cloudflare target (`targets/cloudflare`) and the planned generic binary.
 
+`packages/conformance` is the black-box conformance suite: the edge's contract, checked through requests and answers alone, against the engine's vectors. `npm test` runs it against core's edge in process (`packages/core/src/conformance.test.ts`) and against the Worker inside workerd (`targets/cloudflare/test/conformance.test.ts`); a new target runs it too.
+
 ```sh
 nvm use            # Node version from .nvmrc
 npm ci

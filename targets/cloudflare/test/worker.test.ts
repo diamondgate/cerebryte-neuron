@@ -1,5 +1,5 @@
-// The edge as the Worker serves it, inside workerd, with the session vectors' fleet listed and
-// vitest.config.ts's test-only operator token.
+// The edge as the Worker serves it, inside workerd, with vitest.config.ts's fleets and test-only
+// operator token.
 import { ENGINE_COMMIT, VERSION } from '@cerebryte-neuron/core';
 import { env, exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
@@ -7,6 +7,7 @@ import pin from '../../../spec/engine/PIN.json' with { type: 'json' };
 import vector from '../../../spec/engine/session.json' with { type: 'json' };
 
 const FLEET = vector.fleet_id.toLowerCase();
+const OTHER = '0b9e8f4a-2c61-4d3e-9f70-5a1b2c3d4e5f';
 const UNLISTED = '9d3f2a10-7b4c-4e8d-a1f2-6c5b4a3d2e1f';
 const MAXIMUM_FRAME = 4_195_471;
 const SIGNED_OBJECT = 'application/vnd.cerebryte.signed-object';
@@ -64,7 +65,7 @@ describe('worker', () => {
   });
 
   it('serves the fleets its NEURON_FLEETS lists', () => {
-    expect(JSON.parse(env.NEURON_FLEETS)).toStrictEqual({ fleets: [{ id: FLEET }] });
+    expect(JSON.parse(env.NEURON_FLEETS)).toStrictEqual({ fleets: [{ id: FLEET }, { id: OTHER }] });
   });
 
   it('answers an unlisted fleet exactly as an unknown path', async () => {
@@ -190,7 +191,10 @@ describe('worker', () => {
       expect(await res.json()).toStrictEqual({
         neuron: { version: VERSION },
         engine: { commit: pin.commit },
-        fleets: [{ id: FLEET, link: 'down' }],
+        fleets: [
+          { id: FLEET, link: 'down' },
+          { id: OTHER, link: 'down' },
+        ],
         limits: { address: 'bound', addressSignIn: 'bound', fleetSignIn: 'bound' },
         metrics: 'bound',
       });
