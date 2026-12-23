@@ -77,10 +77,10 @@ async function sample(neuron: Neuron, series: string): Promise<number> {
   return line === undefined ? 0 : Number(line.slice(series.length + 1));
 }
 
-/** Until `check` holds, or a second has passed. */
+/** Until `check` holds, or a second has passed; a check that rejects has not held yet. */
 async function eventually(check: () => Promise<boolean>): Promise<void> {
   for (let tries = 0; tries < 100; tries++) {
-    if (await check()) return;
+    if (await check().catch(() => false)) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   throw new Error('it never held');
