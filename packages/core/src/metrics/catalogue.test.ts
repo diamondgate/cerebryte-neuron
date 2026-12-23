@@ -61,6 +61,7 @@ describe('the catalogue', () => {
       ['neuron_edge_internal_errors_total', 'counter', ['operation', 'error']],
       ['neuron_edge_limit_errors_total', 'counter', ['operation']],
       ['neuron_edge_config_errors_total', 'counter', ['setting']],
+      ['neuron_http_errors_total', 'counter', ['error']],
     ]);
   });
 
@@ -69,8 +70,16 @@ describe('the catalogue', () => {
       const spec = family.labels.find((l) => l.name === label)?.values;
       return spec instanceof Set ? [...spec].sort() : spec;
     };
-    const [requests, rejects, seconds, bytes, internalErrors, limitErrors, configErrors] =
-      neuronCatalogue;
+    const [
+      requests,
+      rejects,
+      seconds,
+      bytes,
+      internalErrors,
+      limitErrors,
+      configErrors,
+      httpErrors,
+    ] = neuronCatalogue;
     const operations = [...edgeOperations].sort();
     for (const family of [requests, rejects, seconds, bytes, internalErrors, limitErrors]) {
       expect(values(family, 'operation')).toStrictEqual(operations);
@@ -94,6 +103,9 @@ describe('the catalogue', () => {
       ].sort(),
     );
     expect(values(configErrors, 'setting')).toStrictEqual(['operator_token']);
+    expect(values(httpErrors, 'error')).toStrictEqual(
+      ['content_length', 'incomplete', 'timeout', 'header_overflow', 'reset', 'other'].sort(),
+    );
   });
 });
 
