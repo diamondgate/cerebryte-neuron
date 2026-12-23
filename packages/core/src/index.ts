@@ -23,6 +23,7 @@ export {
   canonicalAddress,
   forwardedClientAddress,
   isLoopbackAddress,
+  isPeerAddress,
   parseTrustedProxies,
 } from './limits/trusted-proxies.js';
 export type { TrustedProxies } from './limits/trusted-proxies.js';
@@ -70,6 +71,7 @@ export {
   sessionIdText,
 } from './protocol/session-frame.js';
 export type { SessionFrame, SessionFrameType } from './protocol/session-frame.js';
+export { RETRY_AFTER_SECONDS } from './problem.js';
 export { SignedObjectVerifier, SignerDirectory } from './protocol/signed-object-verifier.js';
 export type {
   CheckedObject,

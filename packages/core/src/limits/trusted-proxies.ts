@@ -49,7 +49,8 @@ export interface TrustedProxies {
  * The trusted proxies `text` lists: IPv4 and IPv6 addresses and CIDR blocks, separated by commas,
  * each trimmed of spaces and tabs. Unset or blank lists none. Throws ConfigError, naming the
  * entry's position but never quoting it, for an entry that is empty, not an address, a prefix
- * that is out of range or written with a leading zero, or a block with bits set past its prefix.
+ * that is out of range or written with a leading zero, a block with bits set past its prefix, or
+ * a block of every address of its version (0.0.0.0/0, ::/0, or ::ffff:0:0/96, which is 0.0.0.0/0).
  */
 export function parseTrustedProxies(text: string | undefined): TrustedProxies {
   if (text === undefined || trimmed(text) === '') return { blocks: [] };
@@ -59,6 +60,10 @@ export function parseTrustedProxies(text: string | undefined): TrustedProxies {
       throw new ConfigError(
         `trusted proxies: entry ${index + 1} is not an IP address or a CIDR block`,
       );
+    }
+    // A block of every address would let any client name its own address.
+    if (block.prefix === 0) {
+      throw new ConfigError(`trusted proxies: entry ${index + 1} trusts every client`);
     }
     return block;
   });
@@ -97,6 +102,11 @@ export function forwardedClientAddress(
 export function canonicalAddress(text: string): string | undefined {
   const address = ipAddress(text);
   return address && addressText(address);
+}
+
+/** Whether `peer`, a socket's peer as the runtime gives it, is an address the edge can key. */
+export function isPeerAddress(peer: string): boolean {
+  return peerAddress(peer) !== undefined;
 }
 
 /** Whether `address`, a socket's peer as the runtime gives it, is a loopback address. */

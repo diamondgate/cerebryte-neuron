@@ -131,7 +131,8 @@ export const edgeConfigErrorsTotal = defineFamily(
 /**
  * Why a target's HTTP server refused a connection's request, or closed it, before the edge could
  * answer: a Content-Length it cannot frame a body by, a request that ended part way, one too slow
- * to arrive, headers too large, a connection reset, or anything else it could not parse. Only a
+ * to arrive, headers too large, a connection reset, a connection past the server's cap, a body
+ * past what the server holds of all bodies at once, or anything else it could not parse. Only a
  * target that parses HTTP itself, as the generic binary does, records it.
  */
 export const httpErrors = [
@@ -140,6 +141,8 @@ export const httpErrors = [
   'timeout',
   'header_overflow',
   'reset',
+  'connection_cap',
+  'body_budget',
   'other',
 ] as const;
 export type HttpError = (typeof httpErrors)[number];

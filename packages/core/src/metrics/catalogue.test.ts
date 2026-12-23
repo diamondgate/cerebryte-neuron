@@ -104,7 +104,16 @@ describe('the catalogue', () => {
     );
     expect(values(configErrors, 'setting')).toStrictEqual(['operator_token']);
     expect(values(httpErrors, 'error')).toStrictEqual(
-      ['content_length', 'incomplete', 'timeout', 'header_overflow', 'reset', 'other'].sort(),
+      [
+        'content_length',
+        'incomplete',
+        'timeout',
+        'header_overflow',
+        'reset',
+        'connection_cap',
+        'body_budget',
+        'other',
+      ].sort(),
     );
   });
 });

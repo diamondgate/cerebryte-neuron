@@ -5,6 +5,7 @@ import {
   canonicalAddress,
   forwardedClientAddress,
   isLoopbackAddress,
+  isPeerAddress,
   parseTrustedProxies,
 } from './trusted-proxies.js';
 
@@ -27,15 +28,15 @@ describe('parseTrustedProxies', () => {
 
   it('takes addresses and blocks of either version, trimmed of spaces and tabs', () => {
     const { blocks } = parseTrustedProxies(
-      ' 192.0.2.1,\t198.51.100.0/24 ,2001:db8::1, 2001:db8:a::/48,0.0.0.0/0,::/0 ',
+      ' 192.0.2.1,\t198.51.100.0/24 ,2001:db8::1, 2001:db8:a::/48,0.0.0.0/1,::/1 ',
     );
     expect(blocks.map(({ version, prefix }) => [version, prefix])).toStrictEqual([
       [4, 32],
       [4, 24],
       [6, 128],
       [6, 48],
-      [4, 0],
-      [6, 0],
+      [4, 1],
+      [6, 1],
     ]);
   });
 
@@ -47,6 +48,17 @@ describe('parseTrustedProxies', () => {
     ]);
     const mapped = parseTrustedProxies('::ffff:198.51.100.0/120');
     expect(forwardedClientAddress('198.51.100.5', CLIENT, mapped)).toBe(CLIENT);
+  });
+
+  it.each([
+    ['0.0.0.0/0', '192.0.2.1, 0.0.0.0/0', 2],
+    ['::/0', '::/0', 1],
+    ['::ffff:0:0/96, which is 0.0.0.0/0', '::ffff:0:0/96', 1],
+    ['::ffff:0.0.0.0/96', '192.0.2.1,::ffff:0.0.0.0/96', 2],
+  ])('refuses %s, which trusts every client', (_, text, position) => {
+    expect(() => parseTrustedProxies(text)).toThrow(
+      new ConfigError(`trusted proxies: entry ${position} trusts every client`),
+    );
   });
 
   it.each([
@@ -178,10 +190,10 @@ describe('forwardedClientAddress', () => {
       expect(forwardedClientAddress('2001:db8:b::1', CLIENT, blocks)).toBe('2001:db8:b:0:0:0:0:1');
     });
 
-    it('trusts every address of a version for a block of length 0, and none of the other', () => {
-      const all4 = parseTrustedProxies('0.0.0.0/0');
-      expect(forwardedClientAddress(SPOOFED, CLIENT, all4)).toBe(CLIENT);
-      expect(forwardedClientAddress('2001:db8::1', CLIENT, all4)).toBe('2001:db8:0:0:0:0:0:1');
+    it('trusts no address of the other version than its block', () => {
+      const half4 = parseTrustedProxies('0.0.0.0/1');
+      expect(forwardedClientAddress('127.0.0.1', CLIENT, half4)).toBe(CLIENT);
+      expect(forwardedClientAddress('2001:db8::1', CLIENT, half4)).toBe('2001:db8:0:0:0:0:0:1');
     });
   });
 
@@ -243,6 +255,19 @@ describe('canonicalAddress', () => {
       expect(canonicalAddress(text)).toBeUndefined();
     },
   );
+});
+
+describe('isPeerAddress', () => {
+  it.each(['192.0.2.1', '2001:db8::1', '::ffff:192.0.2.1', 'fe80::1%en0'])(
+    'takes %s as an address',
+    (peer) => {
+      expect(isPeerAddress(peer)).toBe(true);
+    },
+  );
+
+  it.each(['', 'garbage', '192.0.2.010', '[::1]'])('takes %o as not an address', (peer) => {
+    expect(isPeerAddress(peer)).toBe(false);
+  });
 });
 
 describe('isLoopbackAddress', () => {
