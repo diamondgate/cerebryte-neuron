@@ -4,8 +4,9 @@
 //
 // The bundle is not minified, so that it can be read and checked. It may import Node's built-in
 // modules, by their node: names, and nothing else: the build fails on any other import, so the
-// file runs with no node_modules beside it. Each third-party package bundled has its licence
-// copied to the end of the file, and the build fails for one whose licence it cannot find.
+// file runs with no node_modules beside it. Neuron's own licence, the repo's LICENSE, and that of
+// each third-party package bundled are copied to the end of the file, and the build fails for a
+// package whose licence it cannot find.
 import { build } from 'esbuild';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
@@ -17,8 +18,8 @@ const outfile = join(root, 'dist', 'neuron.mjs');
 
 const BANNER = `// neuron.mjs: the generic binary of Cerebryte Neuron, bundled for Node.js 24.
 // Source: https://github.com/diamondgate/cerebryte-neuron (Apache-2.0); run it as \`node neuron.mjs\`,
-// configured by its environment alone (docs/deploy-generic.md). The licences of the third-party
-// packages bundled into it are at the end of this file.`;
+// configured by its environment alone (docs/deploy-generic.md). Its licence, and those of the
+// third-party packages bundled into it, are at the end of this file.`;
 
 const result = await build({
   absWorkingDir: root,
@@ -28,8 +29,11 @@ const result = await build({
   platform: 'node',
   target: 'node24',
   format: 'esm',
-  // Core's development condition is its TypeScript source, as the Worker bundles it.
+  // Core's development condition is its TypeScript source, as the Worker bundles it. A package's
+  // ES module build before its CommonJS one, as for the Worker too, so that zod, which both
+  // import, is bundled once.
   conditions: ['development'],
+  mainFields: ['module', 'main'],
   minify: false,
   legalComments: 'eof',
   banner: { js: BANNER },
@@ -51,6 +55,9 @@ if (output === undefined || imports === undefined) {
   }
 }
 
+/** A licence's text as a comment the bundle can carry. */
+const notice = (title, text) => `/*! ${title}\n\n${text.trim().replaceAll('*/', '* /')}\n*/`;
+
 const notices = [];
 for (const directory of bundledPackages(Object.keys(result.metafile.inputs))) {
   const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
@@ -59,8 +66,8 @@ for (const directory of bundledPackages(Object.keys(result.metafile.inputs))) {
     problems.push(`${manifest.name} has no licence file to bundle`);
     continue;
   }
-  const text = readFileSync(join(directory, licence), 'utf8').trim().replaceAll('*/', '* /');
-  notices.push(`/*! ${manifest.name}@${manifest.version} (${manifest.license})\n\n${text}\n*/`);
+  const text = readFileSync(join(directory, licence), 'utf8');
+  notices.push(notice(`${manifest.name}@${manifest.version} (${manifest.license})`, text));
 }
 
 if (problems.length > 0) {
@@ -68,9 +75,13 @@ if (problems.length > 0) {
   process.exit(1);
 }
 mkdirSync(dirname(outfile), { recursive: true });
-writeFileSync(outfile, `${output.text}\n${notices.join('\n\n')}\n`);
+const own = notice(
+  'Cerebryte Neuron (Apache-2.0)',
+  readFileSync(join(root, '../../LICENSE'), 'utf8'),
+);
+writeFileSync(outfile, `${output.text}\n${[own, ...notices].join('\n\n')}\n`);
 process.stdout.write(
-  `bundle: ${relative(process.cwd(), outfile)}, ${notices.length} third-party licences\n`,
+  `bundle: ${relative(process.cwd(), outfile)}, Neuron's licence and ${notices.length} third-party ones\n`,
 );
 
 /** The directory of each package under node_modules that `inputs`, paths esbuild read, come from. */
