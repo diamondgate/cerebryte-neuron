@@ -1,5 +1,6 @@
 import js from '@eslint/js';
 import prettier from 'eslint-config-prettier';
+import { builtinModules } from 'node:module';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
@@ -23,7 +24,15 @@ export default tseslint.config(
               group: ['cloudflare:*', '@cloudflare/*'],
               message: 'core stays runtime-neutral so the generic binary can share it',
             },
+            {
+              group: ['node:*'],
+              message: 'core stays runtime-neutral so the Cloudflare Worker can share it',
+            },
           ],
+          paths: builtinModules.map((name) => ({
+            name,
+            message: 'core stays runtime-neutral so the Cloudflare Worker can share it',
+          })),
         },
       ],
     },
