@@ -14,8 +14,11 @@ afterEach(async () => {
   }
 });
 
-/** `edge`, served on loopback, with the errors counted, and the requests and body bytes held. */
-async function serve(edge: Edge) {
+/**
+ * `edge`, served on loopback, with the errors counted, and the requests and body bytes held; its
+ * bodies held to `bodyBudget` bytes, when given.
+ */
+async function serve(edge: Edge, bodyBudget?: number) {
   const server = createServer();
   const counted: string[] = [];
   let held = 0;
@@ -29,6 +32,7 @@ async function serve(edge: Edge) {
       held = bytes;
       most = Math.max(most, bytes);
     },
+    ...(bodyBudget === undefined ? {} : { bodyBudget }),
   });
   servers.push(server);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -222,6 +226,33 @@ describe('the body bytes held', () => {
     expect(counted.filter((error) => error !== 'body_budget')).toStrictEqual([]);
     await until(() => held() === 0);
   }, 60_000);
+
+  it('let every body waiting on again once the budget has room, a body that holds none too', async () => {
+    const budget = MiB;
+    const { port, held, counted } = await serve(reading, budget);
+    const waited = () => counted.filter((error) => error === 'body_budget').length;
+    // A body that holds the budget, and waits for the rest of its bytes.
+    const holding = raw(port);
+    holding.socket.write(post('/x', 3 * MiB, budget + 200_000));
+    await until(() => held() >= budget);
+    // Bodies that wait before they send a byte, more than a chunk of room each would wake.
+    const silent = Array.from({ length: 40 }, () => {
+      const connection = raw(port);
+      connection.socket.write('POST /x HTTP/1.1\r\nhost: a\r\ncontent-length: 1000\r\n\r\n');
+      return connection;
+    });
+    await until(() => waited() === silent.length);
+    // Its bytes arrive while it waits: Node holds them, and the budget charges it nothing.
+    const last = silent.at(-1);
+    last?.socket.write(Buffer.alloc(1000));
+    holding.socket.destroy();
+    await until(() => held() === 0);
+    await until(() => last?.received().endsWith('\r\n\r\n1000') === true);
+    // And one that sends only now.
+    silent[0]?.socket.write(Buffer.alloc(1000));
+    await until(() => silent[0]?.received().endsWith('\r\n\r\n1000') === true);
+    for (const connection of silent) connection.socket.destroy();
+  });
 
   it.each([
     ['reset part way', (socket: Socket) => socket.resetAndDestroy()],
