@@ -1,0 +1,44 @@
+# The build context of targets/node/Dockerfile: only what the binary's build needs, listed, so
+# that nothing else in a checkout, a local secret above all, ever reaches a build.
+*
+!LICENSE
+!package.json
+!package-lock.json
+# Settings alone: never a registry token, which belongs in a build secret (see the Dockerfile).
+!.npmrc
+!tsconfig.base.json
+!packages
+!targets
+
+# Within those, never dependencies, build output or local state (the image builds its own), and
+# never a secret file, by the names .gitignore keeps out of git.
+**/node_modules
+**/dist
+**/.wrangler
+**/*.tsbuildinfo
+**/.env
+**/.env.*
+**/*.env
+**/.envrc
+**/.dev.vars
+**/.dev.vars.*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/id_rsa*
+**/id_ed25519*
+**/id_ecdsa*
+**/*.p8
+**/*-firebase-adminsdk-*.json
+**/*service-account*.json
+**/credentials.json
+**/*-credentials.json
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite
+**/*.sqlite3
+**/*.sqlite-wal
+**/*.sqlite-shm
+**/.DS_Store

@@ -1,0 +1,65 @@
+# An example systemd unit of the generic binary, as docs/deploy-generic.md installs it: the bundle
+# at /opt/neuron/neuron.mjs, its settings in /etc/neuron/neuron.env, Node 24 at /usr/bin/node.
+# Adjust those paths to your host; the rest holds for any.
+
+[Unit]
+Description=Cerebryte Neuron (generic binary)
+Documentation=https://github.com/diamondgate/cerebryte-neuron/blob/main/docs/deploy-generic.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/node /opt/neuron/neuron.mjs
+# NEURON_FLEETS and the rest; no secret, since the binary takes none.
+EnvironmentFile=/etc/neuron/neuron.env
+Restart=on-failure
+RestartSec=5s
+# The binary lets the requests in flight finish for up to 5 s once asked to stop, then exits 0.
+KillSignal=SIGTERM
+TimeoutStopSec=15s
+
+# A user of its own, made for each run; the binary writes nothing to disk.
+DynamicUser=yes
+UMask=0077
+NoNewPrivileges=yes
+# Its ports are above 1024, so it needs no capability at all.
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+# A call outside the filter fails with EPERM rather than killing the process.
+SystemCallErrorNumber=EPERM
+# Not MemoryDenyWriteExecute=yes: V8 compiles JavaScript to machine code at run time, and that
+# setting refuses the executable mappings its JIT makes.
+
+# Memory, at the default NEURON_MAX_CONNECTIONS=1024: the 128 MiB of request bodies cost up to
+# about twice that in the edge's buffers (256 MiB, briefly more as a buffer grows), each connection
+# about 192 KiB more (192 MiB at 1024), and Node itself some 80 MiB: about 530 MiB at the worst,
+# so 768 MiB leaves room. With no swap to spill into, past it the kernel kills the process, and
+# Restart= starts it again. Raise it by about 192 MiB for each 1024 connections more.
+MemoryMax=768M
+MemorySwapMax=0
+# Open files: one per connection, past NEURON_MAX_CONNECTIONS while one past the cap is accepted
+# and closed, plus the listeners and Node's own. Keep it well above NEURON_MAX_CONNECTIONS.
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target
