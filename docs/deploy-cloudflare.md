@@ -319,7 +319,7 @@ The events are not stored, but they show request details in your terminal.
 
 ## 7. Metrics
 
-Neuron writes one Analytics Engine data point per answered request. [`targets/cloudflare/src/metrics.ts`](../targets/cloudflare/src/metrics.ts) defines the columns. `double5` is 1 on each point answered while the operator token is invalid, so `SUM(_sample_interval * double5)` above 0 (`edge_config_errors_total`) means the stored token needs replacing.
+Neuron writes one Analytics Engine data point per answered request. [`targets/cloudflare/src/metrics.ts`](../targets/cloudflare/src/metrics.ts) defines the columns. `double5` is 1 on each point answered while the operator token is invalid, so `SUM(_sample_interval * double5)` (`edge_config_errors_total`) above 0 over the last few minutes means the stored token needs replacing. Over a longer window it stays above 0 for a while after a valid token is put back, so check a fix over a window that starts after it.
 
 To query them, you need an API token with Account > Account Analytics > Read. This example counts requests by operation and status over the last day. Replace `neuron_metrics` with your dataset name.
 
