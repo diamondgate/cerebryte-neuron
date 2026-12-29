@@ -15,6 +15,6 @@
   "devDependencies": {
     "@cerebryte-neuron/conformance": "*",
     "@cloudflare/vitest-plugin": "^1.13.2",
-    "wrangler": "^4.176.2"
+    "wrangler": "^4.177.0"
   }
 }
